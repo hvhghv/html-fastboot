@@ -1,0 +1,1193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F1C200S · Fastboot 工具</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  font:14px/1.55 "Inter","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+  color:#182b40;background:#f1f5f8;
+  --muted:#63758a;--line:#dde5eb;--ink:#142b40;--teal:#007e72;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body,h1,h2,h3,p,dl,dd,dt{margin:0}
+[hidden],.icons{display:none!important}
+body{display:flex;flex-direction:column;overflow:hidden}
+svg{width:17px;height:17px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;fill:none;flex:none;vertical-align:middle}
+.bar,.actions,button,a,.brand,#connection{display:flex;align-items:center;gap:9px}
+.grow{flex:1} h1,h2{font-size:17px;font-weight:650} h3{margin:20px 0 5px;font-size:15px}
+button,a,input,select{font:inherit;color:inherit;min-width:0;border:1px solid #d3dfe7;border-radius:7px;background:white;outline-offset:3px}
+input,select{width:100%;padding:8px 10px}
+button,a{font-size:13px;cursor:pointer;padding:8px 13px;line-height:18px;justify-content:center;white-space:nowrap;font-weight:550;transition:.14s;gap:7px;text-decoration:none}
+button:hover:enabled,a:hover{border-color:#93b3bd;background:#f3f9fa}
+:focus-visible{outline:2px solid #16ad9c}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.text{background:transparent;border-color:transparent;color:var(--muted);padding:6px}
+button.text:hover:enabled{background:#eff5f7;border-color:transparent;color:var(--teal)}
+button.accent,a{color:var(--teal)}
+button.primary{color:white;background:var(--teal);font-size:14px;border-color:transparent;padding:12px 18px}
+button.primary:hover:enabled{background:#006a60}
+button.primary:disabled{opacity:1;background:#e2e9ee;color:#75899a}
+header{background:var(--ink);color:white;flex:none}
+header .bar{height:60px;gap:20px;padding:0 22px}
+header h1{border-left:1px solid #486174;padding-left:20px;color:#dfebf2;font-size:16px;font-weight:500}
+.brand{font:700 20px var(--mono);letter-spacing:.4px}
+.brand span{display:grid;place-items:center;color:#66e1c5}
+.brand svg{height:31px;width:31px;stroke-width:1.65}
+#connection{font-size:12px;color:#c2d3df;gap:8px}
+#connection i{width:7px;height:7px;border-radius:50%;background:#ffc687;box-shadow:0 0 0 4px #ffffff0e}
+#connection.on i{background:#62d9b2}
+header button.text{color:#e6eff6}header button.text:hover:enabled{background:#274458;color:white}
+header .tag{background:#274458;color:#a8c8dd}
+
+main{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 22px 16px;gap:12px}
+.panel{border:1px solid var(--line);border-radius:13px;background:white;padding:21px 24px;box-shadow:0 2px 5px #20426704;min-width:0}
+.tag{background:#edf2f7;color:#445c75;font:600 12px var(--mono);padding:5px 9px;border-radius:5px;max-width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.caption,.note,p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.error{color:#bb412c}
+code{font:12px var(--mono);background:#eef3f6;padding:1px 5px;border-radius:4px}
+
+/* device info */
+.device{padding:14px 20px;flex:none}
+#deviceInfo{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px 22px}
+#deviceInfo div{display:flex;gap:8px;align-items:baseline;min-width:0}
+#deviceInfo dt{color:var(--muted);font-size:12px;flex:none}
+#deviceInfo dd{font:13px var(--mono);overflow-wrap:anywhere;margin:0}
+
+/* tabs */
+.tabs{display:flex;gap:4px;background:#e7eef3;padding:5px;border-radius:11px;width:fit-content;flex:none}
+.tab{border:0;background:transparent;color:var(--muted);padding:9px 18px;border-radius:8px}
+.tab[aria-pressed=true]{color:var(--teal);background:white;box-shadow:0 1px 4px #132c461c}
+
+/* views fill the remaining height */
+.view{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:13px;background:white;overflow:hidden;box-shadow:0 2px 5px #20426704}
+
+/* terminal */
+.term-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;row-gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);flex:none}
+.opt{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);margin:0;white-space:nowrap}
+.opt input[type=checkbox]{width:auto;margin:0;accent-color:var(--teal)}
+#terminal{--term-bg:#0f1419;--term-text:#b9c6d4;--term-ts:#5b6b7d;--term-ok:#22c55e;--term-err:#ef4444;--term-sys:#7d8b9c;
+  flex:1;min-height:0;background:var(--term-bg);color:var(--term-text);padding:14px 18px;
+  font:13px/1.55 var(--mono);overflow-y:auto;
+  white-space:pre-wrap;word-break:break-all;-webkit-tap-highlight-color:transparent;outline:none}
+#terminal:focus-visible{outline:2px solid var(--teal);outline-offset:-2px}
+#terminal .line{display:block}
+#terminal .line.cmd{color:#66e1c5}
+#terminal .line.out{color:var(--term-text)}
+#terminal .line.err{color:var(--term-err)}
+#terminal .line.ok{color:var(--term-ok)}
+#terminal .line.tx{color:#f59e0b}
+#terminal .line.meta{color:var(--term-sys);font-style:italic}
+#terminal .line.edit{color:#66e1c5}
+#terminal .ts{color:var(--term-ts);user-select:none;margin-right:8px}
+#terminal ::selection{background:#2b6f66;color:#fff}
+#terminal .cursor{display:inline-block;width:.6em;height:1.15em;background:#7dd3fc;vertical-align:text-bottom;animation:blink 1.1s step-end infinite;margin-left:1px}
+#terminal.blur .cursor{animation:none;background:#4b5563}
+@keyframes blink{50%{opacity:0}}
+
+/* flash */
+.flash-head{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);flex:none}
+.flash-head h2{font-size:15px}
+.flash-body{flex:1;min-height:0;overflow-y:auto;padding:0 16px}
+.flash-foot{display:flex;align-items:center;gap:16px;padding:12px 16px;border-top:1px solid var(--line);flex:none}
+#table{margin:12px 0}
+.row{display:grid;grid-template-columns:200px minmax(200px,1fr) 110px 34px;align-items:center;gap:12px;border-bottom:1px solid #e9eef2;padding:10px 8px;font:13px var(--mono);min-height:56px}
+.row>*{min-width:0;overflow-wrap:anywhere}
+.headings{background:#f5f8fa;color:#63758a;min-height:0;padding-block:9px;font-family:inherit;font-size:12px;line-height:1.5;border-radius:6px;position:sticky;top:0;z-index:1}
+.row input.chosen{font:13px var(--mono);padding:7px 9px}
+.row .file{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .size{color:var(--muted);font-size:12px;text-align:right}
+.summary{display:flex;align-items:baseline;gap:14px;font-size:13px;color:var(--muted);flex:1}
+.summary strong{font:600 15px var(--mono);color:var(--ink)}
+#flashAll{min-width:180px}
+
+dialog{width:min(560px,94%);color:inherit;border:none;border-radius:14px;box-shadow:0 12px 50px #132c4633;padding:26px}
+dialog::backdrop{background:#0d243b77}
+dialog p{font-size:14px;line-height:1.75}
+dialog h2{font-size:19px}
+#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);border-radius:9px;padding:13px 20px;color:white;background:var(--ink);box-shadow:0 4px 26px #0d243b25;max-width:90%;z-index:2;overflow-wrap:anywhere}
+#toast.error{background:#a53928}
+
+@media(max-width:920px){
+ .row{grid-template-columns:150px minmax(120px,1fr) 90px 30px;gap:8px}
+ main{padding:10px 12px}
+}
+@media(max-width:650px){
+ header .bar{gap:10px;height:54px;padding:0 12px}header h1{font-size:14px;padding-left:10px}
+ #connection span{display:none}.brand{font-size:15px;gap:4px}.brand svg{width:22px}
+ header button.text{font-size:0;gap:0;padding:3px}
+ .row{grid-template-columns:1fr;gap:6px;padding:10px}
+ .row.headings{display:none}
+ .row .size{text-align:left}
+ .tabs{width:100%}.tab{flex:1}
+ .term-head,.flash-head{padding:8px 10px}
+}
+</style>
+<script>
+/*
+ * fastboot-webusb.js - Minimal fastboot protocol implementation on top of
+ * the WebUSB API. No backend, no native helper: the browser talks to the
+ * U-Boot fastboot gadget directly over USB bulk endpoints.
+ *
+ * Protocol reference: Android fastboot, as implemented by U-Boot in
+ * drivers/usb/gadget/f_fastboot.c. Every command is an ASCII string sent on
+ * the bulk-OUT endpoint; the device answers on bulk-IN with one of
+ *   OKAY<hex-len><payload>
+ *   FAIL<hex-len><reason>
+ *   DATA<hex-len><payload>   (only for download)
+ *   INFO<hex-len><message>
+ */
+
+const FASTBOOT_CLASS = 0xff;
+const FASTBOOT_SUBCLASS = 0x42;
+const FASTBOOT_PROTOCOL = 0x03;
+
+/* Well known fastboot devices, offered as a convenience filter. The picker
+ * also accepts any other USB device, because fastboot is implemented by a
+ * long list of boards (U-Boot, Android, Rockchip, Allwinner, Qualcomm, ...). */
+const KNOWN_DEVICES = [
+  { vendorId: 0x1f3a, productId: 0x1010, name: 'Allwinner F1C200S fastboot' },
+  { vendorId: 0x1f3a, productId: 0xefe8, name: 'Allwinner F1C200S fastboot' },
+  { vendorId: 0x18d1, productId: 0x4ee0, name: 'Android fastboot' },
+  { vendorId: 0x2207, productId: 0x0006, name: 'Rockchip fastboot' },
+  { vendorId: 0x05c6, productId: 0x9008, name: 'Qualcomm fastboot' },
+  { vendorId: 0x0e8d, productId: 0x201c, name: 'MediaTek fastboot' },
+];
+
+/* Bulk transfer chunk size. The gadget accepts up to 1 MiB per request but
+ * small chunks keep progress reporting smooth and avoid stalling on the
+ * 16 KiB FIFO of the suniv MMC controller. */
+const CHUNK = 64 * 1024;
+const TRANSFER_TIMEOUT_MS = 30000;
+
+class FastbootError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = 'FastbootError';
+    this.status = status || 'FAIL';
+  }
+}
+
+class FastbootDevice {
+  constructor() {
+    this.device = null;
+    this.epIn = null;
+    this.epOut = null;
+    this.maxPacket = 512;
+  }
+
+  get connected() {
+    return !!this.device && this.device.opened;
+  }
+
+  /* Ask the browser for a fastboot device. Must be called from a user
+   * gesture (click handler).
+   *
+   * `mode` selects the filter set:
+   *   'known'  - only the well known fastboot vendors (default)
+   *   'any'    - any USB device, so unknown boards can be picked manually
+   */
+  async request(mode = 'known') {
+    const filters =
+      mode === 'any'
+        ? []
+        : KNOWN_DEVICES.map(({ vendorId, productId }) => ({
+            vendorId,
+            productId,
+          }));
+    this.device = await navigator.usb.requestDevice({ filters });
+    await this.open();
+    return this.device;
+  }
+
+  /* Re-open a device the user already granted access to. Any previously
+   * authorised device that exposes a fastboot interface is accepted. */
+  async reconnect() {
+    const devices = await navigator.usb.getDevices();
+    for (const candidate of devices) {
+      try {
+        this.device = candidate;
+        await this.open();
+        return candidate;
+      } catch (_) {
+        this.device = null;
+      }
+    }
+    return null;
+  }
+
+  async open() {
+    const device = this.device;
+    if (!device) throw new FastbootError('no device selected');
+
+    if (!device.opened) await device.open();
+
+    if (device.configuration === null) {
+      await device.selectConfiguration(1);
+    }
+
+    /* Locate the fastboot interface. Prefer the canonical class/subclass/
+     * protocol triple (0xff/0x42/0x03), but many gadgets - U-Boot included -
+     * only report 0xff/0xff/0xff. Fall back to the first interface that
+     * exposes both a bulk-IN and a bulk-OUT endpoint, which is what the
+     * fastboot protocol needs. */
+    const hasBulkPair = (iface) =>
+      iface.alternates.some(
+        (a) =>
+          a.endpoints.some((e) => e.direction === 'in' && e.type === 'bulk') &&
+          a.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk'),
+      );
+
+    let iface = device.configuration.interfaces.find((i) =>
+      i.alternates.some(
+        (a) =>
+          a.interfaceClass === FASTBOOT_CLASS &&
+          a.interfaceSubClass === FASTBOOT_SUBCLASS &&
+          a.interfaceProtocol === FASTBOOT_PROTOCOL,
+      ),
+    );
+    if (!iface) {
+      iface = device.configuration.interfaces.find(
+        (i) => i.alternates[0].interfaceClass === FASTBOOT_CLASS && hasBulkPair(i),
+      );
+    }
+    if (!iface) iface = device.configuration.interfaces.find(hasBulkPair);
+    if (!iface) iface = device.configuration.interfaces[0];
+
+    const alt = iface.alternates[0];
+    await device.claimInterface(iface.interfaceNumber);
+
+    const inEp = alt.endpoints.find(
+      (e) => e.direction === 'in' && e.type === 'bulk',
+    );
+    const outEp = alt.endpoints.find(
+      (e) => e.direction === 'out' && e.type === 'bulk',
+    );
+    if (!inEp || !outEp) {
+      throw new FastbootError('fastboot bulk endpoints not found');
+    }
+    this.epIn = inEp.endpointNumber;
+    this.epOut = outEp.endpointNumber;
+    this.maxPacket = outEp.packetSize || 512;
+    this.interfaceNumber = iface.interfaceNumber;
+  }
+
+  async close() {
+    if (!this.device) return;
+    try {
+      if (this.interfaceNumber != null) {
+        await this.device.releaseInterface(this.interfaceNumber);
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    try {
+      await this.device.close();
+    } catch (_) {
+      /* ignore */
+    }
+    this.device = null;
+    this.epIn = null;
+    this.epOut = null;
+  }
+
+  async send(text) {
+    const bytes = new TextEncoder().encode(text);
+    const result = await this.device.transferOut(this.epOut, bytes);
+    if (result.status !== 'ok') {
+      throw new FastbootError(`bulk OUT failed: ${result.status}`);
+    }
+  }
+
+  /* Read exactly `length` bytes from bulk-IN. */
+  async read(length) {
+    const out = new Uint8Array(length);
+    let offset = 0;
+    while (offset < length) {
+      const want = Math.min(CHUNK, length - offset);
+      const result = await this.device.transferIn(this.epIn, want);
+      if (result.status !== 'ok') {
+        throw new FastbootError(`bulk IN failed: ${result.status}`);
+      }
+      const chunk = new Uint8Array(result.data.buffer);
+      out.set(chunk, offset);
+      offset += chunk.length;
+      if (chunk.length === 0) break;
+    }
+    return out;
+  }
+
+  /* Read one status header: 4 ASCII letters + 8 hex digits = 12 bytes. */
+  async readStatus() {
+    const header = await this.read(12);
+    const text = new TextDecoder().decode(header);
+    const tag = text.slice(0, 4);
+    const len = parseInt(text.slice(4, 12), 16);
+    if (Number.isNaN(len)) {
+      throw new FastbootError(`bad status header: ${JSON.stringify(text)}`);
+    }
+    let payload = new Uint8Array(0);
+    if (len > 0) payload = await this.read(len);
+    return { tag, len, payload };
+  }
+
+  /* Send a command and return the OKAY/INFO payload. INFO replies are
+   * informational and the device keeps sending until OKAY/FAIL arrives. */
+  async command(text) {
+    await this.send(text);
+    for (;;) {
+      const { tag, payload } = await this.readStatus();
+      const message = new TextDecoder().decode(payload);
+      if (tag === 'OKAY') return message;
+      if (tag === 'FAIL') throw new FastbootError(message || 'command failed');
+      if (tag === 'INFO') {
+        if (this.onInfo) this.onInfo(message);
+        continue;
+      }
+      throw new FastbootError(`unexpected reply ${tag}`);
+    }
+  }
+
+  async getVar(name) {
+    return this.command(`getvar:${name}`);
+  }
+
+  /* Download a buffer to the device's fastboot download area. */
+  async download(data, onProgress) {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const reply = await this.command(`download:${bytes.length.toString(16)}`);
+    if (reply && reply.length && !/^0*$/.test(reply)) {
+      /* Some builds return the accepted size in the OKAY payload. */
+    }
+
+    let offset = 0;
+    while (offset < bytes.length) {
+      const want = Math.min(CHUNK, bytes.length - offset);
+      const slice = bytes.subarray(offset, offset + want);
+      const result = await this.device.transferOut(this.epOut, slice);
+      if (result.status !== 'ok') {
+        throw new FastbootError(`download transfer failed: ${result.status}`);
+      }
+      offset += want;
+      if (onProgress) onProgress(offset, bytes.length);
+    }
+
+    const { tag, payload } = await this.readStatus();
+    if (tag !== 'OKAY') {
+      throw new FastbootError(
+        `download rejected: ${new TextDecoder().decode(payload)}`,
+      );
+    }
+    return bytes.length;
+  }
+
+  /* Flash a buffer to a named partition. */
+  async flash(partition, data, onProgress) {
+    await this.download(data, onProgress);
+    return this.command(`flash:${partition}`);
+  }
+
+  async erase(partition) {
+    return this.command(`erase:${partition}`);
+  }
+
+  async reboot() {
+    return this.command('reboot');
+  }
+
+  /* Run a U-Boot command through the board's "oem exec" extension. */
+  async oemExec(cmd) {
+    return this.command(`oem exec:${cmd}`);
+  }
+
+  /* Run a U-Boot command and capture its console output.
+   *
+   * The board runs the command with console recording armed, copies the text
+   * into the fastboot download buffer and replies with the byte count. The
+   * text is then pulled back with "oem read:<offset>:<len>", which returns a
+   * hex string of up to 64 bytes per call. */
+  async oemConsole(cmd) {
+    const reply = await this.command(`oem console:${cmd}`);
+    const length = parseInt(reply, 16);
+    if (!length || Number.isNaN(length)) return '';
+
+    const decoder = new TextDecoder();
+    let text = '';
+    for (let off = 0; off < length; off += 64) {
+      const want = Math.min(64, length - off);
+      const hex = await this.command(
+        `oem read:${off.toString(16)}:${want.toString(16)}`,
+      );
+      const trimmed = hex.trim();
+      if (!/^[0-9a-fA-F]*$/.test(trimmed)) break;
+      const bytes = new Uint8Array(trimmed.length / 2);
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(trimmed.substr(i * 2, 2), 16);
+      }
+      text += decoder.decode(bytes, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  }
+}
+
+/* Small helpers shared by the UI. */
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = n / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[i]}`;
+}
+
+window.FastbootDevice = FastbootDevice;
+window.FastbootError = FastbootError;
+window.formatBytes = formatBytes;
+window.KNOWN_DEVICES = KNOWN_DEVICES;
+</script>
+<script>
+/*
+ * app.js - UI logic for the browser-only fastboot tool.
+ *
+ * Two features:
+ *   1. Terminal: run U-Boot commands through the board's "oem exec" /
+ *      "oem console" extension. Devices that only implement the plain
+ *      fastboot command set (Android bootloaders, many vendor loaders) do
+ *      not have that extension, so the terminal is disabled for them and
+ *      only flashing is offered.
+ *   2. Flashing: pick an image, type a target partition name, download and
+ *      flash it. No fixed partition layout is assumed - the operator types
+ *      the partition name the device expects.
+ *
+ * On connect the tool immediately pins the board in fastboot (when the
+ * device supports commands) so it never boots the kernel while we work.
+ */
+
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+
+  const el = {
+    connection: $('connection'),
+    connect: $('connect'),
+    disconnect: $('disconnect'),
+    guide: $('guide'),
+    help: $('help'),
+    devicePanel: $('devicePanel'),
+    deviceInfo: $('deviceInfo'),
+    deviceState: $('deviceState'),
+    tabTerm: $('tabTerm'),
+    tabFlash: $('tabFlash'),
+    viewTerm: $('viewTerm'),
+    viewFlash: $('viewFlash'),
+    terminal: $('terminal'),
+    termClear: $('termClear'),
+    termSave: $('termSave'),
+    optTimestamp: $('optTimestamp'),
+    optEcho: $('optEcho'),
+    optFollow: $('optFollow'),
+    addImage: $('addImage'),
+    builtIn: $('builtIn'),
+    rows: $('rows'),
+    count: $('count'),
+    amount: $('amount'),
+    flashAll: $('flashAll'),
+    filePicker: $('filePicker'),
+    toast: $('toast'),
+  };
+
+  const fb = new FastbootDevice();
+
+  /* Capability flags filled in after connecting. */
+  const caps = {
+    exec: false, // board understands "oem exec"
+    console: false, // board understands "oem console" + "oem read"
+  };
+
+  /* Images queued for flashing: { id, file, name, size, partition } */
+  let images = [];
+  let imageSeq = 0;
+  let busy = false;
+
+  /* Live edit line (prompt + text + cursor) kept at the bottom of the
+   * terminal. Declared here because termWrite() needs it. */
+  let editLine = null;
+
+  /* ------------------------------------------------------------------ */
+  /* Small UI helpers                                                    */
+  /* ------------------------------------------------------------------ */
+
+  /* All status messages land in the terminal itself, prefixed with a
+   * timestamp, so there is no separate log panel to keep in sync. */
+  function log(kind, text) {
+    termWrite(text, kind === 'error' ? 'err' : 'meta');
+  }
+
+  let toastTimer = null;
+  function toast(text, kind = 'ok') {
+    el.toast.textContent = text;
+    el.toast.className = kind;
+    el.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.toast.hidden = true;
+    }, 3200);
+  }
+
+  function setConnected(state, label) {
+    el.connection.className = state ? 'on' : '';
+    el.connection.querySelector('span').textContent =
+      label || (state ? '已连接' : '未连接');
+    el.connect.hidden = state;
+    el.disconnect.hidden = !state;
+  }
+
+  /* Append an output line. The live edit line (prompt + cursor) always stays
+   * at the very bottom, so new output is inserted just before it. */
+  function termWrite(text, kind = '') {
+    const line = document.createElement('span');
+    line.className = `line ${kind}`;
+    if (el.optTimestamp.checked) {
+      const ts = document.createElement('span');
+      ts.className = 'ts';
+      ts.textContent = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}]`;
+      line.appendChild(ts);
+    }
+    line.appendChild(document.createTextNode(text));
+    if (editLine && editLine.parentNode === el.terminal) {
+      el.terminal.insertBefore(line, editLine);
+    } else {
+      el.terminal.appendChild(line);
+    }
+    if (el.optFollow.checked) el.terminal.scrollTop = el.terminal.scrollHeight;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tabs                                                               */
+  /* ------------------------------------------------------------------ */
+
+  function selectTab(which) {
+    const term = which === 'term';
+    el.tabTerm.classList.toggle('active', term);
+    el.tabFlash.classList.toggle('active', !term);
+    el.tabTerm.setAttribute('aria-pressed', String(term));
+    el.tabFlash.setAttribute('aria-pressed', String(!term));
+    el.viewTerm.hidden = !term;
+    el.viewFlash.hidden = term;
+  }
+
+  el.tabTerm.addEventListener('click', () => selectTab('term'));
+  el.tabFlash.addEventListener('click', () => selectTab('flash'));
+
+  /* ------------------------------------------------------------------ */
+  /* Connect / disconnect                                               */
+  /* ------------------------------------------------------------------ */
+
+  el.connect.addEventListener('click', async () => {
+    try {
+      setConnected(false, '正在选择设备…');
+      await fb.request('any');
+      await afterConnect();
+    } catch (err) {
+      if (err && err.name === 'NotFoundError') {
+        setConnected(false);
+        return; // user cancelled the picker
+      }
+      setConnected(false);
+      log('error', `连接失败：${err.message}`);
+      toast(err.message, 'error');
+    }
+  });
+
+  el.disconnect.addEventListener('click', async () => {
+    await fb.close();
+    resetDevice();
+    log('ok', '已断开设备');
+  });
+
+  /* Try to reattach to a device the user already authorised. */
+  (async () => {
+    try {
+      const dev = await fb.reconnect();
+      if (dev) await afterConnect();
+    } catch (_) {
+      /* nothing to reconnect */
+    }
+  })();
+
+  async function afterConnect() {
+    const dev = fb.device;
+    setConnected(true, '已连接');
+    el.devicePanel.hidden = false;
+
+    const info = [
+      ['设备', dev.productName || dev.manufacturerName || '未知'],
+      ['VID:PID', `${dev.vendorId.toString(16).padStart(4, '0')}:${dev.productId
+        .toString(16)
+        .padStart(4, '0')}`],
+    ];
+    renderDeviceInfo(info);
+    log('ok', `已连接 ${info[0][1]} (${info[1][1]})`);
+
+    await probeCapabilities(info);
+    await pinFastboot();
+    refreshFlashButton();
+  }
+
+  function renderDeviceInfo(pairs) {
+    el.deviceInfo.innerHTML = '';
+    for (const [key, value] of pairs) {
+      const dt = document.createElement('dt');
+      dt.textContent = key;
+      const dd = document.createElement('dd');
+      dd.textContent = value == null || value === '' ? '—' : value;
+      el.deviceInfo.append(dt, dd);
+    }
+  }
+
+  /*
+   * Ask the device for its basic variables and work out whether it supports
+   * the "oem exec" extension. Plain fastboot devices answer getvar but reject
+   * the oem command, so the terminal stays disabled for them.
+   */
+  async function probeCapabilities(info) {
+    const vars = ['product', 'version', 'serialno', 'current-slot', 'slot-count'];
+    for (const name of vars) {
+      try {
+        const value = await fb.getVar(name);
+        if (value != null && value !== '') info.push([name, value]);
+      } catch (_) {
+        /* variable not implemented - fine */
+      }
+    }
+    renderDeviceInfo(info);
+
+    /* Capability probe: a harmless command that only U-Boot understands. */
+    try {
+      await fb.oemExec('true');
+      caps.exec = true;
+    } catch (_) {
+      caps.exec = false;
+    }
+
+    /* "oem console" needs the read-back helper as well. */
+    if (caps.exec) {
+      try {
+        const text = await fb.oemConsole('echo fastboot-probe');
+        caps.console = typeof text === 'string';
+      } catch (_) {
+        caps.console = false;
+      }
+    }
+
+    applyCapabilities();
+  }
+
+  function applyCapabilities() {
+    const canTerm = caps.exec;
+    el.terminal.classList.toggle('blur', !canTerm);
+    el.deviceState.textContent = caps.console
+      ? '命令终端可用'
+      : canTerm
+        ? '命令可用（无回显）'
+        : '仅烧录';
+
+    if (!canTerm) {
+      selectTab('flash');
+      termWrite(
+        '该设备只实现了标准 fastboot 命令集，不支持 oem exec，因此命令终端不可用。\n' +
+          '仍可在“烧录”页选择镜像并指定分区名进行烧录。\n',
+        'meta',
+      );
+      log('ok', '设备不支持 oem exec，已切换到烧录模式');
+    } else {
+      termWrite(
+        caps.console
+          ? '命令终端就绪。输入 U-Boot 命令后回车执行，例如 mmc info、mmc part。\n'
+          : '命令终端就绪（该设备无回显，命令会静默执行）。\n',
+        'meta',
+      );
+    }
+  }
+
+  /*
+   * Keep the board in fastboot instead of booting the kernel. U-Boot's
+   * bootcmd looks at fastboot_next after the fastboot loop returns, so
+   * setting it to "shell" makes the board stay at the prompt. Devices
+   * without oem exec are left untouched - they are already in fastboot.
+   */
+  async function pinFastboot() {
+    if (!caps.exec) return;
+    try {
+      await fb.oemExec('setenv fastboot_next shell');
+      log('ok', '已设置 fastboot_next=shell，板子将停留在 fastboot');
+    } catch (_) {
+      /* not fatal */
+    }
+  }
+
+  function resetDevice() {
+    caps.exec = false;
+    caps.console = false;
+    el.devicePanel.hidden = true;
+    el.deviceInfo.innerHTML = '';
+    el.deviceState.textContent = 'fastboot';
+    selectTab('term');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Terminal                                                           */
+  /*                                                                    */
+  /* The terminal captures the keyboard directly - there is no separate  */
+  /* <input>. A line editor keeps the current text and cursor position,  */
+  /* renders them at the bottom of the scrollback and runs the command   */
+  /* on Enter. This mirrors a real serial console.                       */
+  /* ------------------------------------------------------------------ */
+
+  const history = [];
+  let historyIdx = -1;
+  let edit = { text: '', pos: 0 };
+
+  function renderEdit() {
+    if (!editLine) {
+      editLine = document.createElement('span');
+      editLine.className = 'line edit';
+      el.terminal.appendChild(editLine);
+    }
+    editLine.innerHTML = '';
+    const before = edit.text.slice(0, edit.pos);
+    const after = edit.text.slice(edit.pos);
+    editLine.appendChild(document.createTextNode('fastboot> ' + before));
+    const cursor = document.createElement('span');
+    cursor.className = 'cursor';
+    editLine.appendChild(cursor);
+    editLine.appendChild(document.createTextNode(after));
+    if (el.optFollow.checked) el.terminal.scrollTop = el.terminal.scrollHeight;
+  }
+
+  /* Drop the live edit line before appending real output. */
+  function detachEdit() {
+    if (editLine && editLine.parentNode) editLine.remove();
+    editLine = null;
+  }
+
+  async function runCommand(cmd) {
+    if (!cmd || busy) return;
+    historyIdx = -1;
+    if (history[history.length - 1] !== cmd) history.push(cmd);
+
+    detachEdit();
+    if (el.optEcho.checked) termWrite(`fastboot> ${cmd}`, 'cmd');
+
+    busy = true;
+    try {
+      if (caps.console) {
+        const out = await fb.oemConsole(cmd);
+        termWrite(out && out.length ? out.replace(/\s+$/, '') : '(无输出)', 'out');
+      } else {
+        await fb.oemExec(cmd);
+        termWrite('(已执行，设备无回显)', 'meta');
+      }
+      log('ok', `执行：${cmd}`);
+    } catch (err) {
+      termWrite(err.message, 'err');
+      log('error', `命令失败：${cmd} — ${err.message}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  el.terminal.addEventListener('keydown', (event) => {
+    if (!caps.exec) return;
+    if (event.ctrlKey && event.key.toLowerCase() === 'l') {
+      event.preventDefault();
+      el.terminal.innerHTML = '';
+      editLine = null;
+      renderEdit();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const key = event.key;
+    if (key === 'Enter') {
+      event.preventDefault();
+      const cmd = edit.text.trim();
+      edit = { text: '', pos: 0 };
+      renderEdit();
+      runCommand(cmd);
+      return;
+    }
+    if (key === 'Backspace') {
+      event.preventDefault();
+      if (edit.pos > 0) {
+        edit.text = edit.text.slice(0, edit.pos - 1) + edit.text.slice(edit.pos);
+        edit.pos--;
+        renderEdit();
+      }
+      return;
+    }
+    if (key === 'Delete') {
+      event.preventDefault();
+      if (edit.pos < edit.text.length) {
+        edit.text = edit.text.slice(0, edit.pos) + edit.text.slice(edit.pos + 1);
+        renderEdit();
+      }
+      return;
+    }
+    if (key === 'ArrowLeft') {
+      event.preventDefault();
+      if (edit.pos > 0) edit.pos--;
+      renderEdit();
+      return;
+    }
+    if (key === 'ArrowRight') {
+      event.preventDefault();
+      if (edit.pos < edit.text.length) edit.pos++;
+      renderEdit();
+      return;
+    }
+    if (key === 'Home') {
+      event.preventDefault();
+      edit.pos = 0;
+      renderEdit();
+      return;
+    }
+    if (key === 'End') {
+      event.preventDefault();
+      edit.pos = edit.text.length;
+      renderEdit();
+      return;
+    }
+    if (key === 'ArrowUp') {
+      event.preventDefault();
+      if (!history.length) return;
+      if (historyIdx < 0) historyIdx = history.length;
+      historyIdx = Math.max(0, historyIdx - 1);
+      edit = { text: history[historyIdx] || '', pos: 0 };
+      edit.pos = edit.text.length;
+      renderEdit();
+      return;
+    }
+    if (key === 'ArrowDown') {
+      event.preventDefault();
+      if (historyIdx < 0) return;
+      historyIdx++;
+      if (historyIdx >= history.length) {
+        historyIdx = -1;
+        edit = { text: '', pos: 0 };
+      } else {
+        edit = { text: history[historyIdx] || '', pos: 0 };
+        edit.pos = edit.text.length;
+      }
+      renderEdit();
+      return;
+    }
+    if (key.length === 1) {
+      event.preventDefault();
+      edit.text =
+        edit.text.slice(0, edit.pos) + key + edit.text.slice(edit.pos);
+      edit.pos++;
+      renderEdit();
+    }
+  });
+
+  /* Paste support: insert clipboard text at the cursor. */
+  el.terminal.addEventListener('paste', (event) => {
+    if (!caps.exec) return;
+    event.preventDefault();
+    const text = (event.clipboardData || window.clipboardData).getData('text');
+    if (!text) return;
+    edit.text =
+      edit.text.slice(0, edit.pos) + text + edit.text.slice(edit.pos);
+    edit.pos += text.length;
+    renderEdit();
+  });
+
+  el.terminal.addEventListener('focus', () => el.terminal.classList.remove('blur'));
+  el.terminal.addEventListener('blur', () => el.terminal.classList.add('blur'));
+
+  el.termClear.addEventListener('click', () => {
+    el.terminal.innerHTML = '';
+    editLine = null;
+    renderEdit();
+  });
+
+  /* Export the whole scrollback as a text file. */
+  el.termSave.addEventListener('click', () => {
+    const lines = [...el.terminal.querySelectorAll('.line')].map((node) => {
+      const ts = node.querySelector('.ts');
+      const stamp = ts ? `${ts.textContent} ` : '';
+      return stamp + node.textContent.replace(ts ? ts.textContent : '', '');
+    });
+    const blob = new Blob([lines.join('\n') + '\n'], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fastboot-term-${Date.now()}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    log('ok', '终端内容已导出');
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Flashing                                                           */
+  /* ------------------------------------------------------------------ */
+
+  el.addImage.addEventListener('click', () => {
+    el.filePicker.value = '';
+    el.filePicker.click();
+  });
+
+  el.filePicker.addEventListener('change', () => {
+    for (const file of el.filePicker.files) {
+      images.push({
+        id: ++imageSeq,
+        file,
+        name: file.name,
+        size: file.size,
+        partition: guessPartition(file.name),
+      });
+    }
+    renderImages();
+  });
+
+  /* Load the U-Boot image this page was shipped next to, if the browser
+   * lets us fetch it. Useful for the common "flash U-Boot" case. */
+  el.builtIn.addEventListener('click', async () => {
+    const name = 'u-boot-sunxi-with-spl.bin';
+    try {
+      const res = await fetch(name, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      images.push({
+        id: ++imageSeq,
+        file: new File([blob], name),
+        name,
+        size: blob.size,
+        partition: 'uboot',
+      });
+      renderImages();
+      log('ok', `已载入 ${name}（${formatBytes(blob.size)}）`);
+    } catch (err) {
+      toast(`无法载入 ${name}：请手动添加镜像`, 'error');
+      log('error', `载入内置镜像失败：${err.message}`);
+    }
+  });
+
+  /* Best-effort partition suggestion from the file name. The operator can
+   * always overwrite it - the tool never assumes a fixed layout. */
+  function guessPartition(name) {
+    const n = name.toLowerCase();
+    if (/(^|[^a-z])(u-?boot|spl|sunxi-with-spl)/.test(n)) return 'uboot';
+    if (/(kernel|zimage|boot\.img|dtb)/.test(n)) return 'kernel';
+    if (/(rootfs|root\.img|system|userdata)/.test(n)) return 'rootfs';
+    return '';
+  }
+
+  function renderImages() {
+    el.rows.innerHTML = '';
+    for (const img of images) {
+      const row = document.createElement('div');
+      row.className = 'row';
+
+      const part = document.createElement('input');
+      part.type = 'text';
+      part.className = 'chosen';
+      part.placeholder = '分区名，如 uboot';
+      part.value = img.partition;
+      part.addEventListener('input', () => {
+        img.partition = part.value.trim();
+        refreshFlashButton();
+      });
+
+      const file = document.createElement('span');
+      file.className = 'file';
+      file.textContent = img.name;
+      file.title = img.name;
+
+      const size = document.createElement('span');
+      size.className = 'size';
+      size.textContent = formatBytes(img.size);
+
+      const remove = document.createElement('button');
+      remove.className = 'text';
+      remove.innerHTML = '<svg><use href="#trash"/></svg>';
+      remove.title = '移除';
+      remove.addEventListener('click', () => {
+        images = images.filter((i) => i.id !== img.id);
+        renderImages();
+      });
+
+      row.append(part, file, size, remove);
+      el.rows.appendChild(row);
+    }
+    refreshFlashButton();
+  }
+
+  function refreshFlashButton() {
+    const total = images.reduce((sum, i) => sum + i.size, 0);
+    el.count.textContent = `已选 ${images.length} 个镜像`;
+    el.amount.textContent = formatBytes(total);
+    const ready =
+      images.length > 0 &&
+      images.every((i) => i.partition) &&
+      fb.connected &&
+      !busy;
+    el.flashAll.disabled = !ready;
+  }
+
+  el.flashAll.addEventListener('click', async () => {
+    if (busy || !fb.connected) return;
+    busy = true;
+    el.flashAll.disabled = true;
+    log('ok', `开始烧录 ${images.length} 个镜像`);
+
+    let ok = 0;
+    for (const img of images) {
+      try {
+        log('ok', `→ ${img.partition} ← ${img.name}（${formatBytes(img.size)}）`);
+        const data = new Uint8Array(await img.file.arrayBuffer());
+        await fb.flash(img.partition, data, (done, total) => {
+          const pct = total ? Math.round((done / total) * 100) : 0;
+          el.flashAll.textContent = `烧录 ${img.partition} ${pct}%`;
+        });
+        log('ok', `✓ ${img.partition} 烧录完成`);
+        ok++;
+      } catch (err) {
+        log('error', `✗ ${img.partition} 失败：${err.message}`);
+        toast(`${img.partition} 烧录失败`, 'error');
+      }
+    }
+
+    el.flashAll.innerHTML = '<svg><use href="#flash"/></svg>开始烧录';
+    busy = false;
+    refreshFlashButton();
+    log(ok === images.length ? 'ok' : 'error', `烧录结束：${ok}/${images.length} 成功`);
+    if (ok === images.length) toast('全部烧录完成');
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Misc                                                               */
+  /* ------------------------------------------------------------------ */
+
+  fb.onInfo = (message) => log('ok', `INFO: ${message}`);
+
+  el.guide.addEventListener('click', () => {
+    if (typeof el.help.showModal === 'function') el.help.showModal();
+  });
+
+  if (!('usb' in navigator)) {
+    el.connect.disabled = true;
+    log('error', '当前浏览器不支持 WebUSB，请使用 Chrome / Edge 并通过 https 或 localhost 打开');
+  }
+
+  selectTab('term');
+  resetDevice();
+  renderImages();
+  renderEdit();
+})();
+</script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+<symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+<symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+<symbol id="flash" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 9-12h-7z"/></symbol>
+<symbol id="plug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></symbol>
+<symbol id="unplug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-3 5.2M12 17v5M3 3l18 18"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6M4 14a8 8 0 0 0 14 3l2-3m0 6v-6h-6"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
+<symbol id="send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+</svg>
+
+<header><div class="bar">
+  <div class="brand"><span><svg><use href="#chip"/></svg></span>F1C200S</div>
+  <h1>Fastboot 工具</h1>
+  <div class="grow"></div>
+  <div id="deviceState" class="tag" hidden>fastboot</div>
+  <div id="connection"><i></i><span>未连接</span></div>
+  <button id="connect" class="text"><svg><use href="#plug"/></svg>连接设备</button>
+  <button id="disconnect" class="text" hidden><svg><use href="#unplug"/></svg>断开</button>
+  <button id="guide" class="text"><svg><use href="#book"/></svg>使用说明</button>
+</div></header>
+
+<main>
+  <section class="panel device" id="devicePanel" hidden>
+    <dl id="deviceInfo"></dl>
+  </section>
+
+  <nav class="tabs">
+    <button id="tabTerm" class="tab active" aria-pressed="true"><svg><use href="#term"/></svg>终端</button>
+    <button id="tabFlash" class="tab" aria-pressed="false"><svg><use href="#flash"/></svg>烧录</button>
+  </nav>
+
+  <section class="view" id="viewTerm">
+    <div class="term-head">
+      <div class="grow"></div>
+      <label class="opt" title="每行输出前添加时间戳">
+        <input type="checkbox" id="optTimestamp"><span>时间戳</span>
+      </label>
+      <label class="opt" title="在终端里显示已发送的命令">
+        <input type="checkbox" id="optEcho" checked><span>本地回显</span>
+      </label>
+      <label class="opt" title="执行命令后自动滚动到底部">
+        <input type="checkbox" id="optFollow" checked><span>自动滚动</span>
+      </label>
+      <button id="termClear" class="text"><svg><use href="#trash"/></svg>清屏</button>
+      <button id="termSave" class="text"><svg><use href="#file"/></svg>导出</button>
+    </div>
+    <div id="terminal" tabindex="0" role="log" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="viewFlash" hidden>
+    <div class="flash-head">
+      <h2>镜像烧录</h2><span class="grow"></span>
+      <button id="addImage"><svg><use href="#folder"/></svg>添加镜像</button>
+      <button id="builtIn" class="text accent"><svg><use href="#chip"/></svg>载入当前 U-Boot</button>
+    </div>
+    <div class="flash-body">
+      <div id="table">
+        <div class="row headings"><span>目标分区</span><span>镜像文件</span><span>大小</span><span></span></div>
+        <div id="rows"></div>
+      </div>
+      <p class="note" id="flashTip">分区名由设备决定，请填入目标分区（如 U-Boot 的 uboot / kernel / rootfs，或 Android 的 boot / system）。工具不预设存储布局。</p>
+    </div>
+    <div class="flash-foot">
+      <div class="summary"><span id="count">已选 0 个镜像</span><strong id="amount">0 B</strong></div>
+      <button id="flashAll" class="primary" disabled><svg><use href="#flash"/></svg>开始烧录</button>
+    </div>
+  </section>
+</main>
+
+<input hidden type="file" id="filePicker" multiple>
+<dialog id="help">
+  <form method="dialog" class="bar"><h2>使用说明</h2><span class="grow"></span><button class="text" aria-label="关闭"><svg><use href="#close"/></svg></button></form>
+  <h3>连接设备</h3>
+  <p>点击“连接设备”，在浏览器弹窗中选中目标设备。支持任何实现了 fastboot 协议的设备（U-Boot、Android、Rockchip、Allwinner、Qualcomm 等），不限于特定 VID/PID。WebUSB 需要 Chrome / Edge 等基于 Chromium 的浏览器，页面必须通过 <code>https://</code> 或 <code>http://localhost</code> 打开。</p>
+  <h3>终端</h3>
+  <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem console</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
+  <h3>烧录</h3>
+  <p>选择镜像并填入目标分区名，点击“开始烧录”。分区名完全由设备决定，工具不预设存储布局：U-Boot 常见 <code>uboot</code> / <code>kernel</code> / <code>rootfs</code>，Android 常见 <code>boot</code> / <code>system</code> / <code>userdata</code>。</p>
+  <h3>保持 fastboot</h3>
+  <p>连接后会尝试设置 <code>fastboot_next=shell</code>，让 U-Boot 停留在 fastboot 而不引导内核。若要退出 fastboot 进入命令行，在终端执行 <code>oem exec:oem shell</code> 或在串口按 Ctrl+C。</p>
+</dialog>
+<div id="toast" hidden role="alert"></div>
+</body>
+</html>
