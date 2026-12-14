@@ -361,18 +361,59 @@ class FastbootDevice {
     return out;
   }
 
-  /* Read one status header: 4 ASCII letters + 8 hex digits = 12 bytes. */
+  /* Read one status message.
+   *
+   * Two wire formats exist in the wild:
+   *
+   *   Android fastboot: "OKAY" + 8 hex digits (length) + payload
+   *   U-Boot fastboot:  "OKAY" / "FAIL" / "INFO" + reason, with NO length
+   *                     prefix (see fastboot_tx_write_str() in
+   *                     drivers/usb/gadget/f_fastboot.c)
+   *
+   * U-Boot sends the whole response in a single bulk-IN transfer, so we
+   * read one packet first and only ask for more when the header really
+   * carries a length field. Reading a fixed 12 bytes - as the Android
+   * format requires - hangs forever against U-Boot because it never sends
+   * the extra padding. */
   async readStatus() {
-    const header = await this.read(12);
-    const text = new TextDecoder().decode(header);
-    const tag = text.slice(0, 4);
-    const len = parseInt(text.slice(4, 12), 16);
-    if (Number.isNaN(len)) {
-      throw new FastbootError(`bad status header: ${JSON.stringify(text)}`);
+    const first = await this.readPacket();
+    if (first.length === 0) {
+      throw new FastbootError('empty fastboot response');
     }
-    let payload = new Uint8Array(0);
-    if (len > 0) payload = await this.read(len);
-    return { tag, len, payload };
+
+    const text = new TextDecoder().decode(first);
+    const tag = text.slice(0, 4);
+
+    /* Android style: bytes 4..11 are an 8 digit hex length. */
+    const lengthField = text.slice(4, 12);
+    const hasLengthField =
+      first.length >= 12 && /^[0-9a-fA-F]{8}$/.test(lengthField);
+
+    if (hasLengthField) {
+      const len = parseInt(lengthField, 16);
+      let payload = first.slice(12);
+      if (payload.length < len) {
+        const rest = await this.read(len - payload.length);
+        const merged = new Uint8Array(payload.length + rest.length);
+        merged.set(payload, 0);
+        merged.set(rest, payload.length);
+        payload = merged;
+      }
+      return { tag, len, payload: payload.slice(0, len) };
+    }
+
+    /* U-Boot style: the packet is the whole message, tag + reason. */
+    const payload = first.slice(4);
+    return { tag, len: payload.length, payload };
+  }
+
+  /* Read a single bulk-IN packet (whatever the device sends in one go). */
+  async readPacket() {
+    const result = await this.transferIn(this.epIn, CHUNK);
+    if (result.status !== 'ok') {
+      throw new FastbootError(`bulk IN failed: ${result.status}`);
+    }
+    return new Uint8Array(result.data.buffer);
   }
 
   /* Send a command and return the OKAY/INFO payload. INFO replies are
@@ -459,8 +500,13 @@ class FastbootDevice {
    *
    * The board runs the command with console recording armed, copies the text
    * into the fastboot download buffer and replies with the byte count. The
-   * text is then pulled back with "oem read:<offset>:<len>", which returns a
-   * hex string of up to 64 bytes per call. */
+   * text is then pulled back with "oem console:read:<offset>:<len>", which
+   * returns a hex string of up to 64 bytes per call.
+   *
+   * Note: the read-back goes through the "oem console" command, not a
+   * separate "oem read" command - U-Boot's command table only registers
+   * "oem exec" and "oem console", and the read: prefix is handled inside
+   * oem_exec(). Sending "oem read:..." gets "unrecognized command". */
   async oemConsole(cmd) {
     const reply = await this.command(`oem console:${cmd}`);
     const length = parseInt(reply, 16);
@@ -471,7 +517,7 @@ class FastbootDevice {
     for (let off = 0; off < length; off += 64) {
       const want = Math.min(64, length - off);
       const hex = await this.command(
-        `oem read:${off.toString(16)}:${want.toString(16)}`,
+        `oem console:read:${off.toString(16)}:${want.toString(16)}`,
       );
       const trimmed = hex.trim();
       if (!/^[0-9a-fA-F]*$/.test(trimmed)) break;
@@ -664,7 +710,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   /* Capability flags filled in after connecting. */
   const caps = {
     exec: false, // board understands "oem exec"
-    console: false, // board understands "oem console" + "oem read"
+    console: false, // board understands "oem console" + read-back
   };
 
   /* Images queued for flashing: { id, file, name, size, partition } */
