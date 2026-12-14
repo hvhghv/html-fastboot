@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>F1C200S · Fastboot 工具</title>
+<title>Fastboot 工具</title>
 <link rel="icon" href="data:,">
 <style>
 :root{
@@ -150,8 +150,8 @@ const FASTBOOT_PROTOCOL = 0x03;
  * also accepts any other USB device, because fastboot is implemented by a
  * long list of boards (U-Boot, Android, Rockchip, Allwinner, Qualcomm, ...). */
 const KNOWN_DEVICES = [
-  { vendorId: 0x1f3a, productId: 0x1010, name: 'Allwinner F1C200S fastboot' },
-  { vendorId: 0x1f3a, productId: 0xefe8, name: 'Allwinner F1C200S fastboot' },
+  { vendorId: 0x1f3a, productId: 0x1010, name: 'Allwinner fastboot' },
+  { vendorId: 0x1f3a, productId: 0xefe8, name: 'Allwinner fastboot' },
   { vendorId: 0x18d1, productId: 0x4ee0, name: 'Android fastboot' },
   { vendorId: 0x2207, productId: 0x0006, name: 'Rockchip fastboot' },
   { vendorId: 0x05c6, productId: 0x9008, name: 'Qualcomm fastboot' },
@@ -473,7 +473,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
 </svg>
 
 <header><div class="bar">
-  <div class="brand"><span><svg><use href="#chip"/></svg></span>F1C200S</div>
+  <div class="brand"><span><svg><use href="#chip"/></svg></span>Fastboot</div>
   <h1>Fastboot 工具</h1>
   <div class="grow"></div>
   <div id="deviceState" class="tag" hidden>fastboot</div>
