@@ -839,8 +839,12 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
      * device that is stuck or slow can leave the request hanging - bound
      * the wait so the UI never sits in "正在选择设备…" forever. */
     try {
-      await withTimeout(fb.oemExec('echo fastboot-probe'), PROBE_TIMEOUT_MS);
+      const reply = await withTimeout(
+        fb.oemExec('echo fastboot-probe'),
+        PROBE_TIMEOUT_MS,
+      );
       caps.exec = true;
+      log('ok', `oem exec 探测成功（应答：${JSON.stringify(reply)}）`);
     } catch (err) {
       /* Only a FAIL reply coming from the fastboot layer proves the board
        * lacks "oem exec". USB-level errors (InvalidStateError, transfer
@@ -850,11 +854,10 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       const reason = String((err && err.message) || '');
       const noExtension = /unrecognized command/i.test(reason);
       caps.exec = !noExtension;
-      if (noExtension) {
-        log('error', '设备不支持 oem exec：终端命令会被拒绝，请改用“烧录”页');
-      } else if (reason) {
-        log('ok', `oem exec 探测未完成（${reason}），仍按支持处理`);
-      }
+      log(
+        noExtension ? 'error' : 'ok',
+        `oem exec 探测失败：${reason || '(无消息)'}`,
+      );
     }
 
     /* "oem console" needs the read-back helper as well. */
@@ -990,9 +993,39 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     detachEdit();
     if (el.optEcho.checked) termWrite(`fastboot> ${cmd}`, 'cmd');
 
+    /* Escape hatch: "!<raw>" sends the text to the board verbatim, so the
+     * operator can try "!oem exec:echo hi" or "!getvar:version" and see the
+     * raw OKAY/FAIL reply. Useful when the capability probe disagrees with
+     * what the board actually implements. */
+    if (cmd.startsWith('!')) {
+      const raw = cmd.slice(1).trim();
+      if (!raw) {
+        termWrite('用法：!<原始 fastboot 命令>，例如 !oem exec:echo hi', 'err');
+        renderEdit();
+        return;
+      }
+      if (!fb.connected) {
+        termWrite('未连接设备', 'err');
+        renderEdit();
+        return;
+      }
+      busy = true;
+      try {
+        const reply = await fb.command(raw);
+        termWrite(`OKAY${reply ? ' ' + reply : ''}`, 'ok');
+      } catch (err) {
+        termWrite(`${err.status || 'FAIL'} ${err.message}`, 'err');
+      } finally {
+        busy = false;
+        renderEdit();
+      }
+      return;
+    }
+
     if (!caps.exec) {
       termWrite(
-        '设备未启用 oem exec，命令无法发送。请在“烧录”页选择镜像并指定分区名。',
+        '设备未启用 oem exec，命令无法发送。请在“烧录”页选择镜像并指定分区名。\n' +
+          '可输入 !oem exec:echo hi 直接发送原始命令查看设备应答。',
         'err',
       );
       renderEdit();
