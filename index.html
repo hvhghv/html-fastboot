@@ -808,14 +808,23 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     renderDeviceInfo(info);
 
     /* Capability probe: a harmless command that only U-Boot understands.
-     * A plain fastboot device answers FAIL right away, but a device that is
-     * stuck or slow can leave the request hanging - bound the wait so the UI
-     * never sits in "正在选择设备…" forever. */
+     *
+     * Use "echo", not "true": CONFIG_CMD_TRUE is usually off, so running
+     * "true" returns FAIL and we would wrongly conclude the board has no
+     * oem exec support. "echo" is enabled by CONFIG_CMD_ECHO on every
+     * U-Boot build. A plain fastboot device answers FAIL right away, but a
+     * device that is stuck or slow can leave the request hanging - bound
+     * the wait so the UI never sits in "正在选择设备…" forever. */
     try {
-      await withTimeout(fb.oemExec('true'), PROBE_TIMEOUT_MS);
+      await withTimeout(fb.oemExec('echo fastboot-probe'), PROBE_TIMEOUT_MS);
       caps.exec = true;
-    } catch (_) {
-      caps.exec = false;
+    } catch (err) {
+      /* "unrecognized command" / "unexpected reply" means the board does not
+       * implement "oem exec". Any other FAIL means the extension is there
+       * but the command itself failed, which still proves support. */
+      const reason = String((err && err.message) || '');
+      caps.exec = !/unrecognized|unexpected reply|timed out/i.test(reason);
+      if (caps.exec) log('ok', `oem exec 可用（探测命令返回：${reason}）`);
     }
 
     /* "oem console" needs the read-back helper as well. */
@@ -825,7 +834,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
           fb.oemConsole('echo fastboot-probe'),
           PROBE_TIMEOUT_MS,
         );
-        caps.console = typeof text === 'string';
+        caps.console = typeof text === 'string' && text.length > 0;
       } catch (_) {
         caps.console = false;
       }
