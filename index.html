@@ -453,6 +453,97 @@ window.FastbootError = FastbootError;
 window.formatBytes = formatBytes;
 window.KNOWN_DEVICES = KNOWN_DEVICES;
 </script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+<symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+<symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+<symbol id="flash" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 9-12h-7z"/></symbol>
+<symbol id="plug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></symbol>
+<symbol id="unplug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-3 5.2M12 17v5M3 3l18 18"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6M4 14a8 8 0 0 0 14 3l2-3m0 6v-6h-6"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
+<symbol id="send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+</svg>
+
+<header><div class="bar">
+  <div class="brand"><span><svg><use href="#chip"/></svg></span>F1C200S</div>
+  <h1>Fastboot 工具</h1>
+  <div class="grow"></div>
+  <div id="deviceState" class="tag" hidden>fastboot</div>
+  <div id="connection"><i></i><span>未连接</span></div>
+  <button id="connect" class="text"><svg><use href="#plug"/></svg>连接设备</button>
+  <button id="disconnect" class="text" hidden><svg><use href="#unplug"/></svg>断开</button>
+  <button id="guide" class="text"><svg><use href="#book"/></svg>使用说明</button>
+</div></header>
+
+<main>
+  <section class="panel device" id="devicePanel" hidden>
+    <dl id="deviceInfo"></dl>
+  </section>
+
+  <nav class="tabs">
+    <button id="tabTerm" class="tab active" aria-pressed="true"><svg><use href="#term"/></svg>终端</button>
+    <button id="tabFlash" class="tab" aria-pressed="false"><svg><use href="#flash"/></svg>烧录</button>
+  </nav>
+
+  <section class="view" id="viewTerm">
+    <div class="term-head">
+      <div class="grow"></div>
+      <label class="opt" title="每行输出前添加时间戳">
+        <input type="checkbox" id="optTimestamp"><span>时间戳</span>
+      </label>
+      <label class="opt" title="在终端里显示已发送的命令">
+        <input type="checkbox" id="optEcho" checked><span>本地回显</span>
+      </label>
+      <label class="opt" title="执行命令后自动滚动到底部">
+        <input type="checkbox" id="optFollow" checked><span>自动滚动</span>
+      </label>
+      <button id="termClear" class="text"><svg><use href="#trash"/></svg>清屏</button>
+      <button id="termSave" class="text"><svg><use href="#file"/></svg>导出</button>
+    </div>
+    <div id="terminal" tabindex="0" role="log" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="viewFlash" hidden>
+    <div class="flash-head">
+      <h2>镜像烧录</h2><span class="grow"></span>
+      <button id="addImage"><svg><use href="#folder"/></svg>添加镜像</button>
+      <button id="builtIn" class="text accent"><svg><use href="#chip"/></svg>载入当前 U-Boot</button>
+    </div>
+    <div class="flash-body">
+      <div id="table">
+        <div class="row headings"><span>目标分区</span><span>镜像文件</span><span>大小</span><span></span></div>
+        <div id="rows"></div>
+      </div>
+      <p class="note" id="flashTip">分区名由设备决定，请填入目标分区（如 U-Boot 的 uboot / kernel / rootfs，或 Android 的 boot / system）。工具不预设存储布局。</p>
+    </div>
+    <div class="flash-foot">
+      <div class="summary"><span id="count">已选 0 个镜像</span><strong id="amount">0 B</strong></div>
+      <button id="flashAll" class="primary" disabled><svg><use href="#flash"/></svg>开始烧录</button>
+    </div>
+  </section>
+</main>
+
+<input hidden type="file" id="filePicker" multiple>
+<dialog id="help">
+  <form method="dialog" class="bar"><h2>使用说明</h2><span class="grow"></span><button class="text" aria-label="关闭"><svg><use href="#close"/></svg></button></form>
+  <h3>连接设备</h3>
+  <p>点击“连接设备”，在浏览器弹窗中选中目标设备。支持任何实现了 fastboot 协议的设备（U-Boot、Android、Rockchip、Allwinner、Qualcomm 等），不限于特定 VID/PID。WebUSB 需要 Chrome / Edge 等基于 Chromium 的浏览器，页面必须通过 <code>https://</code> 或 <code>http://localhost</code> 打开。</p>
+  <h3>终端</h3>
+  <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem console</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
+  <h3>烧录</h3>
+  <p>选择镜像并填入目标分区名，点击“开始烧录”。分区名完全由设备决定，工具不预设存储布局：U-Boot 常见 <code>uboot</code> / <code>kernel</code> / <code>rootfs</code>，Android 常见 <code>boot</code> / <code>system</code> / <code>userdata</code>。</p>
+  <h3>保持 fastboot</h3>
+  <p>连接后会尝试设置 <code>fastboot_next=shell</code>，让 U-Boot 停留在 fastboot 而不引导内核。若要退出 fastboot 进入命令行，在终端执行 <code>oem exec:oem shell</code> 或在串口按 Ctrl+C。</p>
+</dialog>
+<div id="toast" hidden role="alert"></div>
 <script>
 /*
  * app.js - UI logic for the browser-only fastboot tool.
@@ -1098,96 +1189,5 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   renderEdit();
 })();
 </script>
-</head>
-<body>
-<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
-<symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
-<symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
-<symbol id="flash" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 9-12h-7z"/></symbol>
-<symbol id="plug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></symbol>
-<symbol id="unplug" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-3 5.2M12 17v5M3 3l18 18"/></symbol>
-<symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
-<symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z"/></symbol>
-<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
-<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
-<symbol id="reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6M4 14a8 8 0 0 0 14 3l2-3m0 6v-6h-6"/></symbol>
-<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
-<symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
-<symbol id="send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
-<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
-</svg>
-
-<header><div class="bar">
-  <div class="brand"><span><svg><use href="#chip"/></svg></span>F1C200S</div>
-  <h1>Fastboot 工具</h1>
-  <div class="grow"></div>
-  <div id="deviceState" class="tag" hidden>fastboot</div>
-  <div id="connection"><i></i><span>未连接</span></div>
-  <button id="connect" class="text"><svg><use href="#plug"/></svg>连接设备</button>
-  <button id="disconnect" class="text" hidden><svg><use href="#unplug"/></svg>断开</button>
-  <button id="guide" class="text"><svg><use href="#book"/></svg>使用说明</button>
-</div></header>
-
-<main>
-  <section class="panel device" id="devicePanel" hidden>
-    <dl id="deviceInfo"></dl>
-  </section>
-
-  <nav class="tabs">
-    <button id="tabTerm" class="tab active" aria-pressed="true"><svg><use href="#term"/></svg>终端</button>
-    <button id="tabFlash" class="tab" aria-pressed="false"><svg><use href="#flash"/></svg>烧录</button>
-  </nav>
-
-  <section class="view" id="viewTerm">
-    <div class="term-head">
-      <div class="grow"></div>
-      <label class="opt" title="每行输出前添加时间戳">
-        <input type="checkbox" id="optTimestamp"><span>时间戳</span>
-      </label>
-      <label class="opt" title="在终端里显示已发送的命令">
-        <input type="checkbox" id="optEcho" checked><span>本地回显</span>
-      </label>
-      <label class="opt" title="执行命令后自动滚动到底部">
-        <input type="checkbox" id="optFollow" checked><span>自动滚动</span>
-      </label>
-      <button id="termClear" class="text"><svg><use href="#trash"/></svg>清屏</button>
-      <button id="termSave" class="text"><svg><use href="#file"/></svg>导出</button>
-    </div>
-    <div id="terminal" tabindex="0" role="log" aria-live="polite"></div>
-  </section>
-
-  <section class="view" id="viewFlash" hidden>
-    <div class="flash-head">
-      <h2>镜像烧录</h2><span class="grow"></span>
-      <button id="addImage"><svg><use href="#folder"/></svg>添加镜像</button>
-      <button id="builtIn" class="text accent"><svg><use href="#chip"/></svg>载入当前 U-Boot</button>
-    </div>
-    <div class="flash-body">
-      <div id="table">
-        <div class="row headings"><span>目标分区</span><span>镜像文件</span><span>大小</span><span></span></div>
-        <div id="rows"></div>
-      </div>
-      <p class="note" id="flashTip">分区名由设备决定，请填入目标分区（如 U-Boot 的 uboot / kernel / rootfs，或 Android 的 boot / system）。工具不预设存储布局。</p>
-    </div>
-    <div class="flash-foot">
-      <div class="summary"><span id="count">已选 0 个镜像</span><strong id="amount">0 B</strong></div>
-      <button id="flashAll" class="primary" disabled><svg><use href="#flash"/></svg>开始烧录</button>
-    </div>
-  </section>
-</main>
-
-<input hidden type="file" id="filePicker" multiple>
-<dialog id="help">
-  <form method="dialog" class="bar"><h2>使用说明</h2><span class="grow"></span><button class="text" aria-label="关闭"><svg><use href="#close"/></svg></button></form>
-  <h3>连接设备</h3>
-  <p>点击“连接设备”，在浏览器弹窗中选中目标设备。支持任何实现了 fastboot 协议的设备（U-Boot、Android、Rockchip、Allwinner、Qualcomm 等），不限于特定 VID/PID。WebUSB 需要 Chrome / Edge 等基于 Chromium 的浏览器，页面必须通过 <code>https://</code> 或 <code>http://localhost</code> 打开。</p>
-  <h3>终端</h3>
-  <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem console</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
-  <h3>烧录</h3>
-  <p>选择镜像并填入目标分区名，点击“开始烧录”。分区名完全由设备决定，工具不预设存储布局：U-Boot 常见 <code>uboot</code> / <code>kernel</code> / <code>rootfs</code>，Android 常见 <code>boot</code> / <code>system</code> / <code>userdata</code>。</p>
-  <h3>保持 fastboot</h3>
-  <p>连接后会尝试设置 <code>fastboot_next=shell</code>，让 U-Boot 停留在 fastboot 而不引导内核。若要退出 fastboot 进入命令行，在终端执行 <code>oem exec:oem shell</code> 或在串口按 Ctrl+C。</p>
-</dialog>
-<div id="toast" hidden role="alert"></div>
 </body>
 </html>
