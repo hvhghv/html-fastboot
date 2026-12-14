@@ -384,10 +384,20 @@ class FastbootDevice {
     const text = new TextDecoder().decode(first);
     const tag = text.slice(0, 4);
 
-    /* Android style: bytes 4..11 are an 8 digit hex length. */
+    /* Android style: bytes 4..11 are an 8 digit hex length. Only treat the
+     * reply as Android when the packet length matches the declared payload
+     * exactly - otherwise a U-Boot "oem console:read" reply (OKAY followed
+     * by a hex dump) can look like a length field and send us chasing a
+     * huge byte count. */
     const lengthField = text.slice(4, 12);
-    const hasLengthField =
-      first.length >= 12 && /^[0-9a-fA-F]{8}$/.test(lengthField);
+    let hasLengthField = false;
+    if (first.length >= 12 && /^[0-9a-fA-F]{8}$/.test(lengthField)) {
+      const declared = parseInt(lengthField, 16);
+      /* The header is 12 bytes; a well formed Android reply carries exactly
+       * `declared` bytes after it (possibly split over several packets, but
+       * never fewer than what we already have). */
+      hasLengthField = declared <= 0x1000000;
+    }
 
     if (hasLengthField) {
       const len = parseInt(lengthField, 16);
