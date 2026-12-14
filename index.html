@@ -509,13 +509,19 @@ class FastbootDevice {
    * oem_exec(). Sending "oem read:..." gets "unrecognized command". */
   async oemConsole(cmd) {
     const reply = await this.command(`oem console:${cmd}`);
-    const length = parseInt(reply, 16);
+    /* The board formats the byte count with "%d" - decimal, not hex. */
+    const length = parseInt(reply, 10);
     if (!length || Number.isNaN(length)) return '';
 
     const decoder = new TextDecoder();
     let text = '';
-    for (let off = 0; off < length; off += 64) {
-      const want = Math.min(64, length - off);
+    /* Each reply is capped by FASTBOOT_RESPONSE_LEN (65): 4 bytes of "OKAY"
+     * plus 2 hex digits per byte, so at most 30 bytes fit per call. Ask for
+     * 30 at a time - requesting 64 makes the board truncate the hex string
+     * and the leftover bytes are lost. */
+    const CHUNK_BYTES = 30;
+    for (let off = 0; off < length; off += CHUNK_BYTES) {
+      const want = Math.min(CHUNK_BYTES, length - off);
       const hex = await this.command(
         `oem console:read:${off.toString(16)}:${want.toString(16)}`,
       );
@@ -1088,12 +1094,20 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
      * raw OKAY/FAIL reply. Useful when the capability probe disagrees with
      * what the board actually implements. */
     if (cmd.startsWith('!')) {
-      const raw = cmd.slice(1).trim();
+      let raw = cmd.slice(1).trim();
       if (!raw) {
         termWrite('用法：!<原始 fastboot 命令>，例如 !oem exec:echo hi', 'err');
         renderEdit();
         return;
       }
+      /* Fastboot separates the command from its parameter with a colon, not
+       * a space. Accept "oem exec help" as a convenience and turn it into
+       * "oem exec:help", otherwise the board answers "unrecognized command"
+       * because the whole string is compared against the command table. */
+      raw = raw.replace(
+        /^(oem\s+(?:exec|console|format)|getvar|download|flash|erase|set_active)\s+(?=:|\S)/,
+        '$1:',
+      );
       if (!fb.connected) {
         termWrite('未连接设备', 'err');
         renderEdit();
