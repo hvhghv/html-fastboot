@@ -112,6 +112,15 @@ dialog h2{font-size:19px}
 #toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);border-radius:9px;padding:13px 20px;color:white;background:var(--ink);box-shadow:0 4px 26px #0d243b25;max-width:90%;z-index:2;overflow-wrap:anywhere}
 #toast.error{background:#a53928}
 
+/* terminal context menu */
+#ctxMenu{position:fixed;z-index:20;min-width:170px;padding:5px;border:1px solid #d3dfe7;border-radius:9px;background:white;box-shadow:0 8px 28px #132c4633;font-size:13px}
+#ctxMenu[hidden]{display:none!important}
+#ctxMenu button{display:flex;width:100%;justify-content:flex-start;gap:9px;padding:7px 11px;border:0;background:transparent;border-radius:6px;font-size:13px;color:var(--ink)}
+#ctxMenu button:hover:enabled{background:#eff5f7;border-color:transparent;color:var(--teal)}
+#ctxMenu button:disabled{opacity:.42;cursor:default}
+#ctxMenu hr{margin:4px 6px;border:0;border-top:1px solid var(--line)}
+#ctxMenu kbd{margin-left:auto;font:11px var(--mono);color:var(--muted)}
+
 @media(max-width:920px){
  .row{grid-template-columns:150px minmax(120px,1fr) 90px 30px;gap:8px}
  main{padding:10px 12px}
@@ -162,7 +171,7 @@ const KNOWN_DEVICES = [
  * small chunks keep progress reporting smooth and avoid stalling on the
  * 16 KiB FIFO of the suniv MMC controller. */
 const CHUNK = 64 * 1024;
-const TRANSFER_TIMEOUT_MS = 30000;
+const TRANSFER_TIMEOUT_MS = 5000;
 
 class FastbootError extends Error {
   constructor(message, status) {
@@ -288,8 +297,7 @@ class FastbootDevice {
       }
     } catch (_) {
       /* ignore */
-    }
-    try {
+    }    try {
       await this.device.close();
     } catch (_) {
       /* ignore */
@@ -301,10 +309,38 @@ class FastbootDevice {
 
   async send(text) {
     const bytes = new TextEncoder().encode(text);
-    const result = await this.device.transferOut(this.epOut, bytes);
+    const result = await this.transferOut(this.epOut, bytes);
     if (result.status !== 'ok') {
       throw new FastbootError(`bulk OUT failed: ${result.status}`);
     }
+  }
+
+  /* Wrap a WebUSB transfer so a board that stops answering cannot hang the
+   * UI forever. Without this, a wedged transferIn leaves `busy` set and the
+   * terminal becomes unresponsive. */
+  transferOut(endpoint, data) {
+    return this.withTransferTimeout(
+      this.device.transferOut(endpoint, data),
+      'bulk OUT timed out',
+    );
+  }
+
+  transferIn(endpoint, length) {
+    return this.withTransferTimeout(
+      this.device.transferIn(endpoint, length),
+      'bulk IN timed out',
+    );
+  }
+
+  withTransferTimeout(promise, message) {
+    let timer;
+    const guard = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new FastbootError(message, 'TIMEOUT')),
+        TRANSFER_TIMEOUT_MS,
+      );
+    });
+    return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
   }
 
   /* Read exactly `length` bytes from bulk-IN. */
@@ -313,7 +349,7 @@ class FastbootDevice {
     let offset = 0;
     while (offset < length) {
       const want = Math.min(CHUNK, length - offset);
-      const result = await this.device.transferIn(this.epIn, want);
+      const result = await this.transferIn(this.epIn, want);
       if (result.status !== 'ok') {
         throw new FastbootError(`bulk IN failed: ${result.status}`);
       }
@@ -383,7 +419,7 @@ class FastbootDevice {
     while (offset < bytes.length) {
       const want = Math.min(CHUNK, bytes.length - offset);
       const slice = bytes.subarray(offset, offset + want);
-      const result = await this.device.transferOut(this.epOut, slice);
+      const result = await this.transferOut(this.epOut, slice);
       if (result.status !== 'ok') {
         throw new FastbootError(`download transfer failed: ${result.status}`);
       }
@@ -559,6 +595,13 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   <p>连接后会尝试设置 <code>fastboot_next=shell</code>，让 U-Boot 停留在 fastboot 而不引导内核。若要退出 fastboot 进入命令行，在终端执行 <code>oem exec:oem shell</code> 或在串口按 Ctrl+C。</p>
 </dialog>
 <div id="toast" hidden role="alert"></div>
+<div id="ctxMenu" hidden role="menu">
+  <button type="button" data-act="copy" role="menuitem">复制<kbd>Ctrl+C</kbd></button>
+  <button type="button" data-act="paste" role="menuitem">粘贴<kbd>Ctrl+V</kbd></button>
+  <hr>
+  <button type="button" data-act="copyall" role="menuitem">复制全部输出</button>
+  <button type="button" data-act="clear" role="menuitem">清屏</button>
+</div>
 <script>
 /*
  * app.js - UI logic for the browser-only fastboot tool.
@@ -609,6 +652,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     flashAll: $('flashAll'),
     filePicker: $('filePicker'),
     toast: $('toast'),
+    ctxMenu: $('ctxMenu'),
   };
 
   const fb = new FastbootDevice();
@@ -1047,6 +1091,9 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       log('error', `命令失败：${cmd} — ${err.message}`);
     } finally {
       busy = false;
+      /* Restore the prompt even when the transfer timed out, otherwise the
+       * terminal looks frozen after a wedged command. */
+      renderEdit();
     }
   }
 
@@ -1156,6 +1203,134 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
 
   el.terminal.addEventListener('focus', () => el.terminal.classList.remove('blur'));
   el.terminal.addEventListener('blur', () => el.terminal.classList.add('blur'));
+
+  /* ------------------------------------------------------------------ */
+  /* Context menu (copy / paste / copy all / clear)                      */
+  /* ------------------------------------------------------------------ */
+
+  const ctx = el.ctxMenu;
+
+  function selectedText() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return '';
+    /* Only honour a selection that lives inside the terminal. */
+    const node = sel.anchorNode;
+    if (!node || !el.terminal.contains(node)) return '';
+    return sel.toString();
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      /* Clipboard API needs a secure context; fall back to the old trick. */
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (_) {
+        ok = false;
+      }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  async function readClipboard() {
+    try {
+      return await navigator.clipboard.readText();
+    } catch (_) {
+      return null; // needs permission / secure context
+    }
+  }
+
+  function openContextMenu(x, y) {
+    const hasSel = selectedText().length > 0;
+    ctx.querySelector('[data-act="copy"]').disabled = !hasSel;
+    ctx.hidden = false;
+    /* Keep the menu inside the viewport. */
+    const rect = ctx.getBoundingClientRect();
+    const left = Math.min(x, window.innerWidth - rect.width - 8);
+    const top = Math.min(y, window.innerHeight - rect.height - 8);
+    ctx.style.left = `${Math.max(8, left)}px`;
+    ctx.style.top = `${Math.max(8, top)}px`;
+    ctx.querySelector('[data-act="copy"]').focus();
+  }
+
+  function closeContextMenu() {
+    ctx.hidden = true;
+  }
+
+  el.terminal.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    openContextMenu(event.clientX, event.clientY);
+  });
+
+  document.addEventListener('mousedown', (event) => {
+    if (!ctx.hidden && !ctx.contains(event.target)) closeContextMenu();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !ctx.hidden) {
+      closeContextMenu();
+      event.preventDefault();
+    }
+  });
+
+  window.addEventListener('blur', closeContextMenu);
+  window.addEventListener('resize', closeContextMenu);
+
+  ctx.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    closeContextMenu();
+
+    if (act === 'copy') {
+      const text = selectedText();
+      if (await copyText(text)) log('ok', `已复制 ${text.length} 个字符`);
+      else log('error', '复制失败：浏览器拒绝了剪贴板访问');
+      return;
+    }
+
+    if (act === 'paste') {
+      const text = await readClipboard();
+      if (text == null) {
+        log('error', '无法读取剪贴板，请改用 Ctrl+V');
+        return;
+      }
+      if (!text) return;
+      edit.text =
+        edit.text.slice(0, edit.pos) + text + edit.text.slice(edit.pos);
+      edit.pos += text.length;
+      renderEdit();
+      focusTerminal();
+      return;
+    }
+
+    if (act === 'copyall') {
+      const text = [...el.terminal.querySelectorAll('.line')]
+        .map((node) => node.textContent)
+        .join('\n');
+      if (await copyText(text)) log('ok', `已复制全部输出（${text.length} 字符）`);
+      else log('error', '复制失败：浏览器拒绝了剪贴板访问');
+      return;
+    }
+
+    if (act === 'clear') {
+      el.terminal.innerHTML = '';
+      editLine = null;
+      renderEdit();
+      focusTerminal();
+    }
+  });
 
   el.termClear.addEventListener('click', () => {
     el.terminal.innerHTML = '';
