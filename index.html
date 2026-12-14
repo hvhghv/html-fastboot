@@ -643,8 +643,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem console</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
   <h3>烧录</h3>
   <p>选择镜像并填入目标分区名，点击“开始烧录”。分区名完全由设备决定，工具不预设存储布局：U-Boot 常见 <code>uboot</code> / <code>kernel</code> / <code>rootfs</code>，Android 常见 <code>boot</code> / <code>system</code> / <code>userdata</code>。</p>
-  <h3>保持 fastboot</h3>
-  <p>连接后会尝试设置 <code>fastboot_next=shell</code>，让 U-Boot 停留在 fastboot 而不引导内核。若要退出 fastboot 进入命令行，在终端执行 <code>oem exec:oem shell</code> 或在串口按 Ctrl+C。</p>
 </dialog>
 <div id="toast" hidden role="alert"></div>
 <div id="ctxMenu" hidden role="menu">
@@ -893,7 +891,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     log('ok', `已连接 ${info[0][1]} (${info[1][1]})`);
 
     await probeCapabilities(info);
-    await pinFastboot();
     refreshFlashButton();
     focusTerminal();
   }
@@ -1013,24 +1010,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       );
     }
     focusTerminal();
-  }
-
-  /*
-   * Keep the board in fastboot instead of booting the kernel. U-Boot's
-   * bootcmd looks at fastboot_next after the fastboot loop returns, so
-   * setting it to "shell" makes the board stay at the prompt. Devices
-   * without oem exec are left untouched - they are already in fastboot.
-   */
-  async function pinFastboot() {
-    if (!caps.exec) return;
-    try {
-      await fb.oemExec('setenv fastboot_next shell');
-      log('ok', '已设置 fastboot_next=shell，板子将停留在 fastboot');
-    } catch (err) {
-      /* Not fatal: the board may be re-enumerating, or the env write may be
-       * rejected. Never let this break the connection state. */
-      log('error', `设置 fastboot_next 失败：${err.message}`);
-    }
   }
 
   function resetDevice() {
