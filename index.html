@@ -706,6 +706,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   el.disconnect.addEventListener('click', async () => {
     await fb.close();
     resetDevice();
+    setConnected(false);
     log('ok', '已断开设备');
   });
 
@@ -742,10 +743,26 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     focusTerminal();
   });
 
+  /* A cable pull or a board reset makes the browser drop the device without
+   * telling us. Listen for it and reset the UI, otherwise the header keeps
+   * claiming "已连接" and every later command fails with a raw USB error. */
+  if ('usb' in navigator) {
+    navigator.usb.addEventListener('disconnect', (event) => {
+      if (!fb.device || event.device !== fb.device) return;
+      fb.device = null;
+      fb.epIn = null;
+      fb.epOut = null;
+      resetDevice();
+      setConnected(false);
+      log('error', '设备已从 USB 断开');
+    });
+  }
+
   async function afterConnect() {
     const dev = fb.device;
     setConnected(true, '已连接');
     el.devicePanel.hidden = false;
+    el.deviceState.hidden = false;
 
     const info = [
       ['设备', dev.productName || dev.manufacturerName || '未知'],
@@ -879,10 +896,13 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   function resetDevice() {
     caps.exec = false;
     caps.console = false;
+    busy = false;
     el.devicePanel.hidden = true;
     el.deviceInfo.innerHTML = '';
+    el.deviceState.hidden = true;
     el.deviceState.textContent = 'fastboot';
     selectTab('term');
+    refreshFlashButton();
   }
 
   /* ------------------------------------------------------------------ */
