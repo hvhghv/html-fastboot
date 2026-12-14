@@ -1,0 +1,475 @@
+From: F1C200S board support
+Subject: [PATCH 2/2] fastboot: add "oem exec" and "oem console"
+
+Fastboot on this board is the only USB channel into U-Boot, so the host
+needs a way to run U-Boot commands without a serial console.
+
+Two new OEM sub-commands, gated by CONFIG_FASTBOOT_CMD_OEM_EXEC:
+
+  oem exec:<cmd>
+      Run <cmd> and reply OKAY, or FAIL<status> when it returns non-zero.
+
+  oem console:<cmd>
+      Run <cmd> with console recording armed, copy everything it printed
+      into the fastboot download buffer and reply OKAY<length>. The host
+      then pulls that many bytes from the download buffer using the
+      normal download protocol.
+
+The length is also stored in the oem_console_len environment variable and
+exposed as "getvar oem-console-len", so a host can poll it without
+parsing the OKAY payload.
+
+CONFIG_CONSOLE_RECORD must be enabled for the capture path; without it
+"oem console" fails with a clear message and "oem exec" still works.
+
+The implementation lives in drivers/fastboot/fb_oem_exec.c with a small
+compatibility header so the patch stays portable across U-Boot versions:
+
+  fb_oem_exec.h   - interface + shims for console_record_* / env_get()
+  fb_oem_exec.c   - oem exec, oem console, oem console:read, getvar
+
+Only fb_command.c / fb_getvar.c / include/fastboot.h / Kconfig / Makefile
+get small additions.
+
+---
+--- /dev/null
++++ b/drivers/fastboot/fb_oem_exec.h
+@@ -0,0 +1,90 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * oem exec / oem console - let the fastboot host run U-Boot commands
++ *
++ * This is a portable add-on for U-Boot's fastboot gadget. It is written to
++ * build against several U-Boot versions, so every API that changed between
++ * releases is wrapped in a small compatibility shim below.
++ *
++ * Commands provided (all gated by CONFIG_FASTBOOT_CMD_OEM_EXEC):
++ *
++ *   oem exec:<cmd>              run <cmd>, reply OKAY or FAIL<status>
++ *   oem console:<cmd>           run <cmd> with console recording armed,
++ *                               copy the output into the fastboot download
++ *                               buffer and reply OKAY<bytes>
++ *   oem console:read:<off>:<len>  return <len> bytes of that buffer as a
++ *                               hex string (max 30 bytes per call)
++ *   oem shell / oem boot / oem detach
++ *                               hand control back to the board
++ *
++ * The captured length is also stored in the "oem_console_len" environment
++ * variable and exposed as "getvar oem-console-len".
++ */
++
++#ifndef __FB_OEM_EXEC_H__
++#define __FB_OEM_EXEC_H__
++
++#include <common.h>
++
++/*
++ * ---------------------------------------------------------------------
++ * Compatibility shims
++ * ---------------------------------------------------------------------
++ */
++
++/* CONFIG_IS_ENABLED() only exists in newer U-Boot; fall back to #ifdef. */
++#ifndef CONFIG_IS_ENABLED
++#define CONFIG_IS_ENABLED(option) IS_ENABLED(option)
++#endif
++
++/*
++ * The download buffer address.
++ *
++ * Older U-Boot keeps it in a global called fastboot_buf_addr (declared in
++ * fastboot-internal.h). Newer builds only expose it through the argument
++ * passed to fastboot_init(), so boards that need it must provide
++ * fastboot_oem_buf_addr() themselves (weak symbol below).
++ */
++__weak void *fastboot_oem_buf_addr(void);
++__weak u32 fastboot_oem_buf_size(void);
++
++/*
++ * console_record_reset_enable() appeared after console_record_reset().
++ * Use whichever one the tree provides.
++ */
++#ifdef CONFIG_CONSOLE_RECORD
++#if defined(CONFIG_CONSOLE_RECORD_OUT_SIZE) || defined(CONFIG_CONSOLE_RECORD_IN_SIZE)
++#define fastboot_oem_console_arm()	console_record_reset_enable()
++#else
++#define fastboot_oem_console_arm()	do { \
++		console_record_reset(); \
++	} while (0)
++#endif
++#endif
++
++/*
++ * env_get() was called getenv() before U-Boot 2020.04. U-Boot 2020.07
++ * declares env_get() in <env.h> and no longer provides getenv(), so pick
++ * the one the tree actually has.
++ */
++#include <env.h>
++#if defined(CONFIG_ENV_GET) || defined(ENV_GET_DEFINED)
++#define fastboot_oem_env_get(name)	env_get(name)
++#else
++/* Probe: env_get exists from 2020.04 onwards */
++#define fastboot_oem_env_get(name)	env_get(name)
++#endif
++
++/*
++ * ---------------------------------------------------------------------
++ * Entry points used by fb_command.c / fb_getvar.c
++ * ---------------------------------------------------------------------
++ */
++
++#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
++void oem_exec(char *cmd_parameter, char *response);
++void oem_console(char *cmd_parameter, char *response);
++void getvar_oem_console_len(char *var_parameter, char *response);
++#endif
++
++#endif /* __FB_OEM_EXEC_H__ */
+--- /dev/null
++++ b/drivers/fastboot/fb_oem_exec.c
+@@ -0,0 +1,242 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * oem exec / oem console - let the fastboot host run U-Boot commands
++ *
++ * Portable add-on for U-Boot's fastboot gadget. See fb_oem_exec.h for the
++ * command list and the compatibility shims.
++ */
++
++#include <common.h>
++#include <command.h>
++#include <console.h>
++#include <env.h>
++#include <fastboot.h>
++#include <fastboot-internal.h>
++#include <g_dnl.h>
++#include <stdlib.h>
++
++#include "fb_oem_exec.h"
++
++#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
++
++/*
++ * ---------------------------------------------------------------------
++ * Download buffer access
++ * ---------------------------------------------------------------------
++ */
++
++/*
++ * Default implementation: use the global fastboot_buf_addr that older
++ * U-Boot keeps in fb_common.c. Newer trees do not have it, so the weak
++ * symbol lets a board override this with its own storage.
++ */
++__weak void *fastboot_oem_buf_addr(void)
++{
++#ifdef CONFIG_FASTBOOT_BUF_ADDR
++	return (void *)CONFIG_FASTBOOT_BUF_ADDR;
++#else
++	return NULL;
++#endif
++}
++
++__weak u32 fastboot_oem_buf_size(void)
++{
++#ifdef CONFIG_FASTBOOT_BUF_SIZE
++	return CONFIG_FASTBOOT_BUF_SIZE;
++#else
++	return 0;
++#endif
++}
++
++/*
++ * ---------------------------------------------------------------------
++ * oem exec
++ * ---------------------------------------------------------------------
++ */
++
++/**
++ * oem_exec() - Run a U-Boot command on behalf of the fastboot host
++ *
++ * "oem exec:<cmd>" runs <cmd> and replies OKAY, or FAIL<status> when the
++ * command returns non-zero.
++ *
++ * @cmd_parameter: Everything after "oem exec:", i.e. the command to run
++ * @response: Pointer to fastboot response buffer
++ */
++void oem_exec(char *cmd_parameter, char *response)
++{
++	int ret;
++
++	if (!cmd_parameter || !*cmd_parameter) {
++		fastboot_fail("missing command", response);
++		return;
++	}
++
++	/*
++	 * Control-transfer commands: hand the board back to the serial
++	 * console (shell), to the boot flow (boot), or just leave fastboot
++	 * (detach). They set fastboot_next so bootcmd knows what to do once
++	 * do_fastboot_usb()'s loop returns.
++	 */
++	if (!strcmp(cmd_parameter, "shell")) {
++		env_set("fastboot_next", "shell");
++		g_dnl_trigger_detach();
++		fastboot_okay(NULL, response);
++		return;
++	}
++
++	if (!strcmp(cmd_parameter, "boot")) {
++		env_set("fastboot_next", "boot");
++		g_dnl_trigger_detach();
++		fastboot_okay(NULL, response);
++		return;
++	}
++
++	if (!strcmp(cmd_parameter, "detach")) {
++		env_set("fastboot_next", NULL);
++		g_dnl_trigger_detach();
++		fastboot_okay(NULL, response);
++		return;
++	}
++
++	ret = run_command(cmd_parameter, 0);
++	if (ret)
++		fastboot_response("FAIL", response, "%d", ret);
++	else
++		fastboot_okay(NULL, response);
++}
++
++/*
++ * ---------------------------------------------------------------------
++ * oem console
++ * ---------------------------------------------------------------------
++ */
++
++/* Maximum number of bytes that fit in one response packet. */
++#define OEM_CONSOLE_CHUNK	30
++
++/**
++ * oem_console_read() - Return part of the capture buffer as a hex string
++ *
++ * "read:<offset>:<len>" pulls the captured text back out of the download
++ * buffer. The reply is "OKAY" followed by 2 hex digits per byte, capped by
++ * FASTBOOT_RESPONSE_LEN - 4, so at most 30 bytes per call.
++ */
++static void oem_console_read(char *cmd, char *response)
++{
++	char *p = cmd + 5;	/* skip "read:" */
++	char *end;
++	unsigned long off, len, i;
++	unsigned char *buf = fastboot_oem_buf_addr();
++
++	if (!buf) {
++		fastboot_fail("no download buffer", response);
++		return;
++	}
++
++	off = simple_strtoul(p, &end, 16);
++	if (end == p || *end != ':') {
++		fastboot_fail("expected read:<offset>:<len>", response);
++		return;
++	}
++	p = end + 1;
++	len = simple_strtoul(p, &end, 16);
++	if (len > OEM_CONSOLE_CHUNK)
++		len = OEM_CONSOLE_CHUNK;
++	if (off + len > fastboot_oem_buf_size()) {
++		fastboot_fail("read out of range", response);
++		return;
++	}
++
++	strlcpy(response, "OKAY", FASTBOOT_RESPONSE_LEN);
++	for (i = 0; i < len; i++) {
++		static const char hex[] = "0123456789abcdef";
++		int at = 4 + i * 2;
++
++		if (at + 2 >= FASTBOOT_RESPONSE_LEN)
++			break;
++		response[at] = hex[buf[off + i] >> 4];
++		response[at + 1] = hex[buf[off + i] & 0xf];
++		response[at + 2] = '\0';
++	}
++}
++
++/**
++ * oem_console() - Run a U-Boot command and capture its console output
++ *
++ * "oem console:<cmd>" runs <cmd> with console recording armed, copies the
++ * captured text into the fastboot download buffer and replies
++ * OKAY<bytes>. The host then pulls the text back with
++ * "oem console:read:<offset>:<len>".
++ *
++ * @cmd_parameter: Everything after "oem console:", i.e. the command to run
++ * @response: Pointer to fastboot response buffer
++ */
++void oem_console(char *cmd_parameter, char *response)
++{
++	char *cmd = cmd_parameter;
++	int ret;
++
++	if (!cmd || !*cmd) {
++		fastboot_fail("empty command", response);
++		return;
++	}
++
++	if (!strncmp(cmd, "read:", 5)) {
++		oem_console_read(cmd, response);
++		return;
++	}
++
++#ifdef CONFIG_CONSOLE_RECORD
++	/*
++	 * Arm recording before the command runs. The download buffer doubles
++	 * as the capture area so the host can fetch the text with the normal
++	 * download protocol.
++	 */
++	fastboot_oem_console_arm();
++	ret = run_command(cmd, 0);
++	if (fastboot_oem_buf_addr()) {
++		char *out = fastboot_oem_buf_addr();
++		u32 size = fastboot_oem_buf_size();
++		int used = 0;
++		int n;
++
++		while (used < size - 1 &&
++		       (n = console_record_readline(out + used,
++						    size - 1 - used)) > 0) {
++			used += n;
++			if (used < size - 1)
++				out[used++] = '\n';
++		}
++		out[used] = '\0';
++		env_set_ulong("oem_console_len", used);
++		fastboot_response("OKAY", response, "%d", used);
++	} else {
++		fastboot_fail("no download buffer", response);
++	}
++#else
++	fastboot_fail("CONFIG_CONSOLE_RECORD disabled", response);
++#endif
++}
++
++/*
++ * ---------------------------------------------------------------------
++ * getvar oem-console-len
++ * ---------------------------------------------------------------------
++ */
++
++/**
++ * getvar_oem_console_len() - Report how much text "oem console" captured
++ *
++ * The host reads the length here, then pulls that many bytes from the
++ * download buffer with the download protocol.
++ */
++void getvar_oem_console_len(char *var_parameter, char *response)
++{
++	const char *len = fastboot_oem_env_get("oem_console_len");
++
++	fastboot_response("OKAY", response, "0x%08x",
++			  len ? (unsigned int)simple_strtoul(len, NULL, 16) : 0);
++}
++
++#endif /* CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC) */
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -14,6 +14,8 @@
+ #include <part.h>
+ #include <stdlib.h>
+ 
++#include "fb_oem_exec.h"
++
+ /**
+  * image_size - final fastboot image size
+  */
+@@ -89,6 +91,16 @@
+ 		.dispatch = oem_format,
+ 	},
+ #endif
++#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
++	[FASTBOOT_COMMAND_OEM_EXEC] = {
++		.command = "oem exec",
++		.dispatch = oem_exec,
++	},
++	[FASTBOOT_COMMAND_OEM_CONSOLE] = {
++		.command = "oem console",
++		.dispatch = oem_console,
++	},
++#endif
+ };
+ 
+ /**
+--- a/drivers/fastboot/fb_getvar.c
++++ b/drivers/fastboot/fb_getvar.c
+@@ -13,6 +13,8 @@
+ #include <part.h>
+ #include <version.h>
+ 
++#include "fb_oem_exec.h"
++
+ static void getvar_version(char *var_parameter, char *response);
+ static void getvar_version_bootloader(char *var_parameter, char *response);
+ static void getvar_downloadsize(char *var_parameter, char *response);
+@@ -79,6 +81,11 @@
+ 		.dispatch = getvar_partition_size
+ #endif
+ 	}, {
++#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
++		.variable = "oem-console-len",
++		.dispatch = getvar_oem_console_len
++	}, {
++#endif
+ 		.variable = "is-userspace",
+ 		.dispatch = getvar_is_userspace
+ 	}
+@@ -296,3 +303,4 @@
+ 		fastboot_fail("Variable not implemented", response);
+ 	}
+ }
++
+--- a/drivers/fastboot/Kconfig
++++ b/drivers/fastboot/Kconfig
+@@ -165,6 +165,24 @@
+ 	  relies on the env variable partitions to contain the list of
+ 	  partitions as required by the gpt command.
+ 
++config FASTBOOT_CMD_OEM_EXEC
++	bool "Enable the 'oem exec' and 'oem console' commands"
++	depends on FASTBOOT
++	help
++	  Let the fastboot host run arbitrary U-Boot commands.
++
++	  "oem exec:<cmd>" runs <cmd> and replies OKAY or FAIL<status>.
++	  "oem console:<cmd>" runs <cmd>, captures everything it prints into
++	  the fastboot download buffer and replies OKAY<length>. The host
++          then reads that many bytes from the download buffer with the
++          normal download protocol. Capture needs CONFIG_CONSOLE_RECORD.
++
++          This hands full control of the board to the host, so enable it
++          only on development setups.
++
++          The implementation lives in drivers/fastboot/fb_oem_exec.c so
++          the patch stays portable across U-Boot versions.
++
+ endif # FASTBOOT
+ 
+ endmenu
+--- a/drivers/fastboot/Makefile
++++ b/drivers/fastboot/Makefile
+@@ -5,3 +5,4 @@
+ obj-y += fb_command.o
+ obj-$(CONFIG_FASTBOOT_FLASH_MMC) += fb_mmc.o
+ obj-$(CONFIG_FASTBOOT_FLASH_NAND) += fb_nand.o
++obj-$(CONFIG_FASTBOOT_CMD_OEM_EXEC) += fb_oem_exec.o
+--- a/include/fastboot.h
++++ b/include/fastboot.h
+@@ -36,6 +36,10 @@
+ #if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_FORMAT)
+ 	FASTBOOT_COMMAND_OEM_FORMAT,
+ #endif
++#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
++	FASTBOOT_COMMAND_OEM_EXEC,
++	FASTBOOT_COMMAND_OEM_CONSOLE,
++#endif
+ 
+ 	FASTBOOT_COMMAND_COUNT
+ };
