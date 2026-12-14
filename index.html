@@ -72,7 +72,7 @@ code{font:12px var(--mono);background:#eef3f6;padding:1px 5px;border-radius:4px}
 .opt input[type=checkbox]{width:auto;margin:0;accent-color:var(--teal)}
 #terminal{--term-bg:#0f1419;--term-text:#b9c6d4;--term-ts:#5b6b7d;--term-ok:#22c55e;--term-err:#ef4444;--term-sys:#7d8b9c;
   flex:1;min-height:0;background:var(--term-bg);color:var(--term-text);padding:14px 18px;
-  font:13px/1.55 var(--mono);overflow-y:auto;
+  font:13px/1.55 var(--mono);overflow-y:auto;cursor:text;
   white-space:pre-wrap;word-break:break-all;-webkit-tap-highlight-color:transparent;outline:none}
 #terminal:focus-visible{outline:2px solid var(--teal);outline-offset:-2px}
 #terminal .line{display:block}
@@ -508,7 +508,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       <button id="termClear" class="text"><svg><use href="#trash"/></svg>清屏</button>
       <button id="termSave" class="text"><svg><use href="#file"/></svg>导出</button>
     </div>
-    <div id="terminal" tabindex="0" role="log" aria-live="polite"></div>
+    <div id="terminal" tabindex="0" role="log" aria-live="polite" aria-label="命令终端，点击后可直接输入"></div>
   </section>
 
   <section class="view" id="viewFlash" hidden>
@@ -597,6 +597,10 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   };
 
   const fb = new FastbootDevice();
+
+  /* How long to wait for the capability probe before assuming the board has
+   * no oem exec support. */
+  const PROBE_TIMEOUT_MS = 4000;
 
   /* Capability flags filled in after connecting. */
   const caps = {
@@ -715,6 +719,29 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     }
   })();
 
+  /* The terminal is a plain <div> that reads the keyboard itself, so it must
+   * own the focus. Focus it on load, whenever the pointer goes down inside
+   * it, and again when the device finishes connecting. */
+  function focusTerminal() {
+    try {
+      el.terminal.focus({ preventScroll: true });
+    } catch (_) {
+      el.terminal.focus();
+    }
+  }
+
+  el.terminal.addEventListener('mousedown', (event) => {
+    /* Keep the caret from being stolen by the click's default focus move. */
+    event.preventDefault();
+    focusTerminal();
+  });
+
+  document.addEventListener('click', (event) => {
+    if (el.viewTerm.hidden) return;
+    if (event.target.closest('button, input, select, a, label, dialog')) return;
+    focusTerminal();
+  });
+
   async function afterConnect() {
     const dev = fb.device;
     setConnected(true, '已连接');
@@ -732,6 +759,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     await probeCapabilities(info);
     await pinFastboot();
     refreshFlashButton();
+    focusTerminal();
   }
 
   function renderDeviceInfo(pairs) {
@@ -762,9 +790,12 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     }
     renderDeviceInfo(info);
 
-    /* Capability probe: a harmless command that only U-Boot understands. */
+    /* Capability probe: a harmless command that only U-Boot understands.
+     * A plain fastboot device answers FAIL right away, but a device that is
+     * stuck or slow can leave the request hanging - bound the wait so the UI
+     * never sits in "正在选择设备…" forever. */
     try {
-      await fb.oemExec('true');
+      await withTimeout(fb.oemExec('true'), PROBE_TIMEOUT_MS);
       caps.exec = true;
     } catch (_) {
       caps.exec = false;
@@ -773,7 +804,10 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     /* "oem console" needs the read-back helper as well. */
     if (caps.exec) {
       try {
-        const text = await fb.oemConsole('echo fastboot-probe');
+        const text = await withTimeout(
+          fb.oemConsole('echo fastboot-probe'),
+          PROBE_TIMEOUT_MS,
+        );
         caps.console = typeof text === 'string';
       } catch (_) {
         caps.console = false;
@@ -781,6 +815,18 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     }
 
     applyCapabilities();
+  }
+
+  /* Reject after `ms` so a wedged bulk transfer cannot block the UI. */
+  function withTimeout(promise, ms) {
+    let timer;
+    const guard = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new FastbootError('probe timed out')),
+        ms,
+      );
+    });
+    return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
   }
 
   function applyCapabilities() {
@@ -793,13 +839,16 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
         : '仅烧录';
 
     if (!canTerm) {
-      selectTab('flash');
+      /* Keep the terminal usable for local input even when the board has no
+       * oem exec: the operator can still see what is typed and the failure
+       * reason, instead of a dead, blurred box. */
+      el.terminal.classList.remove('blur');
       termWrite(
-        '该设备只实现了标准 fastboot 命令集，不支持 oem exec，因此命令终端不可用。\n' +
+        '该设备未响应 oem exec 探测，命令终端可能不可用。\n' +
           '仍可在“烧录”页选择镜像并指定分区名进行烧录。\n',
         'meta',
       );
-      log('ok', '设备不支持 oem exec，已切换到烧录模式');
+      log('error', '设备不支持 oem exec：终端命令会被拒绝，请改用“烧录”页');
     } else {
       termWrite(
         caps.console
@@ -808,6 +857,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
         'meta',
       );
     }
+    focusTerminal();
   }
 
   /*
@@ -879,6 +929,15 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     detachEdit();
     if (el.optEcho.checked) termWrite(`fastboot> ${cmd}`, 'cmd');
 
+    if (!caps.exec) {
+      termWrite(
+        '设备未启用 oem exec，命令无法发送。请在“烧录”页选择镜像并指定分区名。',
+        'err',
+      );
+      renderEdit();
+      return;
+    }
+
     busy = true;
     try {
       if (caps.console) {
@@ -898,7 +957,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   }
 
   el.terminal.addEventListener('keydown', (event) => {
-    if (!caps.exec) return;
     if (event.ctrlKey && event.key.toLowerCase() === 'l') {
       event.preventDefault();
       el.terminal.innerHTML = '';
@@ -993,7 +1051,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
 
   /* Paste support: insert clipboard text at the cursor. */
   el.terminal.addEventListener('paste', (event) => {
-    if (!caps.exec) return;
     event.preventDefault();
     const text = (event.clipboardData || window.clipboardData).getData('text');
     if (!text) return;
