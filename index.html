@@ -178,6 +178,8 @@ class FastbootDevice {
     this.epIn = null;
     this.epOut = null;
     this.maxPacket = 512;
+    /* Serialises fastboot commands - see command(). */
+    this.queue = Promise.resolve();
   }
 
   get connected() {
@@ -278,6 +280,8 @@ class FastbootDevice {
 
   async close() {
     if (!this.device) return;
+    /* Drop any queued work: the device is going away. */
+    this.queue = Promise.resolve();
     try {
       if (this.interfaceNumber != null) {
         await this.device.releaseInterface(this.interfaceNumber);
@@ -336,8 +340,19 @@ class FastbootDevice {
   }
 
   /* Send a command and return the OKAY/INFO payload. INFO replies are
-   * informational and the device keeps sending until OKAY/FAIL arrives. */
+   * informational and the device keeps sending until OKAY/FAIL arrives.
+   *
+   * Commands are serialised through a promise chain: the fastboot protocol
+   * is strictly request/response, and overlapping transferOut calls make
+   * Chrome throw "An operation that changes the device state is in
+   * progress". */
   async command(text) {
+    const run = () => this.commandOnce(text);
+    this.queue = (this.queue || Promise.resolve()).then(run, run);
+    return this.queue;
+  }
+
+  async commandOnce(text) {
     await this.send(text);
     for (;;) {
       const { tag, payload } = await this.readStatus();
@@ -732,9 +747,17 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   }
 
   el.terminal.addEventListener('mousedown', (event) => {
-    /* Keep the caret from being stolen by the click's default focus move. */
-    event.preventDefault();
-    focusTerminal();
+    /* Do NOT preventDefault(): that would block the browser's native text
+     * selection, so the operator could not select and copy the output.
+     * Focus on mouseup instead, and only when nothing got selected. */
+    if (event.button !== 0) return;
+    const up = () => {
+      el.terminal.removeEventListener('mouseup', up);
+      const sel = window.getSelection();
+      if (sel && sel.toString().length > 0) return; // user is selecting text
+      focusTerminal();
+    };
+    el.terminal.addEventListener('mouseup', up);
   });
 
   document.addEventListener('click', (event) => {
@@ -819,12 +842,19 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       await withTimeout(fb.oemExec('echo fastboot-probe'), PROBE_TIMEOUT_MS);
       caps.exec = true;
     } catch (err) {
-      /* "unrecognized command" / "unexpected reply" means the board does not
-       * implement "oem exec". Any other FAIL means the extension is there
-       * but the command itself failed, which still proves support. */
+      /* Only a FAIL reply coming from the fastboot layer proves the board
+       * lacks "oem exec". USB-level errors (InvalidStateError, transfer
+       * failures, timeouts) tell us nothing about support - the bus was
+       * simply busy or re-enumerating - so do not disable the terminal on
+       * those. */
       const reason = String((err && err.message) || '');
-      caps.exec = !/unrecognized|unexpected reply|timed out/i.test(reason);
-      if (caps.exec) log('ok', `oem exec 可用（探测命令返回：${reason}）`);
+      const noExtension = /unrecognized command/i.test(reason);
+      caps.exec = !noExtension;
+      if (noExtension) {
+        log('error', '设备不支持 oem exec：终端命令会被拒绝，请改用“烧录”页');
+      } else if (reason) {
+        log('ok', `oem exec 探测未完成（${reason}），仍按支持处理`);
+      }
     }
 
     /* "oem console" needs the read-back helper as well. */
@@ -897,8 +927,10 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     try {
       await fb.oemExec('setenv fastboot_next shell');
       log('ok', '已设置 fastboot_next=shell，板子将停留在 fastboot');
-    } catch (_) {
-      /* not fatal */
+    } catch (err) {
+      /* Not fatal: the board may be re-enumerating, or the env write may be
+       * rejected. Never let this break the connection state. */
+      log('error', `设置 fastboot_next 失败：${err.message}`);
     }
   }
 
