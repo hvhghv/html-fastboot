@@ -28,7 +28,7 @@ Add one OEM sub-command, gated by CONFIG_FASTBOOT_CMD_OEM_EXEC:
       Same as "oem exec:console".
 
 The control commands set fastboot_next and then ask the fastboot loop to
-return at once by setting a shared timeout to 1 ms. That is what makes
+return at once by setting fastboot_timeout_ms to 1 ms. That is what makes
 the hand-back immediate instead of waiting for the loop's own timeout.
 
 The captured length is also stored in the oem_console_len environment
@@ -44,7 +44,7 @@ The code lives in drivers/fastboot/fb_oem_exec.c with a small compatibility
 header so it builds against several U-Boot versions:
 
   fb_oem_exec.h   - interface + shims for console_record_* / env_get()
-  fb_oem_exec.c   - oem exec, oem exec:read, getvar, the shared timeout
+  fb_oem_exec.c   - oem exec, oem exec:read, getvar
 
 The touch points in existing files are deliberately tiny:
 
@@ -55,8 +55,8 @@ The touch points in existing files are deliberately tiny:
   Makefile       one obj- line
   board_f.c      do not hang when the capture buffer is too big for the
                  early malloc pool
-  cmd/fastboot.c optional timeout argument for "fastboot usb", plus a
-                 poll of the shared timeout so oem exec can end the loop
+  cmd/fastboot.c optional timeout argument for "fastboot usb", plus the
+                 fastboot_timeout_ms variable that oem exec overrides
 
 Boot into fastboot with a timeout
 ---------------------------------
@@ -145,7 +145,7 @@ abort), so the board returns to the prompt either way.
 ---
 --- /dev/null
 +++ b/drivers/fastboot/fb_oem_exec.h
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,111 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * oem exec - let the fastboot host run U-Boot commands
@@ -237,24 +237,29 @@ abort), so the board returns to the prompt either way.
 + * ---------------------------------------------------------------------
 + */
 +
++/*
++ * How long do_fastboot_usb() waits for a host, in milliseconds.
++ *
++ * FASTBOOT_TIMEOUT_FOREVER means "wait forever" (the historical
++ * behaviour). "fastboot usb 0 5" sets it to 5000, and the oem exec
++ * control commands override it: "console" / "boot" set it to 1 so the
++ * loop returns at once, "fastboot" sets it back to FASTBOOT_TIMEOUT_FOREVER.
++ *
++ * Defined in cmd/fastboot.c, so it exists even without the oem exec
++ * extension.
++ */
++#define FASTBOOT_TIMEOUT_FOREVER	(~0UL)
++extern ulong fastboot_timeout_ms;
++
 +#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
 +void oem_exec(char *cmd_parameter, char *response);
 +void getvar_oem_console_len(char *var_parameter, char *response);
-+
-+/*
-+ * Requested wait time for the fastboot loop, in milliseconds.
-+ *
-+ * "oem exec:console" / ":boot" set it to 1 so the loop notices on its next
-+ * iteration and returns at once; "oem exec:fastboot" sets it to 0, which
-+ * means "wait forever". cmd/fastboot.c polls this from its loop.
-+ */
-+extern ulong fastboot_oem_timeout_ms;
 +#endif
 +
 +#endif /* __FB_OEM_EXEC_H__ */
 --- /dev/null
 +++ b/drivers/fastboot/fb_oem_exec.c
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,246 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * oem exec / oem console - let the fastboot host run U-Boot commands
@@ -275,20 +280,6 @@ abort), so the board returns to the prompt either way.
 +#include "fb_oem_exec.h"
 +
 +#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
-+
-+/*
-+ * Requested wait time for the fastboot loop, in milliseconds.
-+ *
-+ * cmd/fastboot.c's do_fastboot_usb() polls this every iteration:
-+ *
-+ *   0        wait forever (the historical behaviour)
-+ *   > 0      give up after that many milliseconds
-+ *
-+ * The control commands below set it to 1 so the loop returns on its next
-+ * iteration - that is how "oem exec:console" and "oem exec:boot" make
-+ * fastboot hand control back to the board without waiting for a timeout.
-+ */
-+ulong fastboot_oem_timeout_ms;
 +
 +/*
 + * ---------------------------------------------------------------------
@@ -406,7 +397,7 @@ abort), so the board returns to the prompt either way.
 +	 */
 +	if (!cmd || !*cmd) {
 +		env_set("fastboot_next", "console");
-+		fastboot_oem_timeout_ms = 1;
++		fastboot_timeout_ms = 1;
 +		fastboot_okay(NULL, response);
 +		return;
 +	}
@@ -421,21 +412,21 @@ abort), so the board returns to the prompt either way.
 +	 */
 +	if (!strcmp(cmd, "console") || !strcmp(cmd, "shell")) {
 +		env_set("fastboot_next", "console");
-+		fastboot_oem_timeout_ms = 1;
++		fastboot_timeout_ms = 1;
 +		fastboot_okay(NULL, response);
 +		return;
 +	}
 +
 +	if (!strcmp(cmd, "boot")) {
 +		env_set("fastboot_next", "boot");
-+		fastboot_oem_timeout_ms = 1;
++		fastboot_timeout_ms = 1;
 +		fastboot_okay(NULL, response);
 +		return;
 +	}
 +
 +	if (!strcmp(cmd, "fastboot")) {
 +		env_set("fastboot_next", "fastboot");
-+		fastboot_oem_timeout_ms = 0;	/* wait forever again */
++		fastboot_timeout_ms = FASTBOOT_TIMEOUT_FOREVER;
 +		fastboot_okay(NULL, response);
 +		return;
 +	}
@@ -686,7 +677,7 @@ abort), so the board returns to the prompt either way.
  #endif
 --- a/cmd/fastboot.c
 +++ b/cmd/fastboot.c
-@@ -16,6 +16,10 @@
+@@ -16,6 +16,20 @@
  #include <watchdog.h>
  #include <linux/stringify.h>
  
@@ -694,19 +685,28 @@ abort), so the board returns to the prompt either way.
 +#include "../drivers/fastboot/fb_oem_exec.h"
 +#endif
 +
++/*
++ * How long do_fastboot_usb() waits for a host, in milliseconds.
++ *
++ * FASTBOOT_TIMEOUT_FOREVER means "wait forever" (the historical
++ * behaviour). "fastboot usb 0 5" sets it to 5000, and the oem exec
++ * control commands override it: "console" / "boot" set it to 1 so the
++ * loop returns at once, "fastboot" sets it back to FASTBOOT_TIMEOUT_FOREVER.
++ */
++ulong fastboot_timeout_ms = FASTBOOT_TIMEOUT_FOREVER;
++
  static int do_fastboot_udp(int argc, char *const argv[],
  			   uintptr_t buf_addr, size_t buf_size)
  {
-@@ -41,6 +45,8 @@
+@@ -41,6 +55,7 @@
  	int controller_index;
  	char *usb_controller;
  	char *endp;
-+	ulong timeout_ms = 0;
 +	ulong start;
  	int ret;
  
  	if (argc < 2)
-@@ -53,6 +59,22 @@
+@@ -53,6 +68,24 @@
  		return CMD_RET_FAILURE;
  	}
  
@@ -719,17 +719,19 @@ abort), so the board returns to the prompt either way.
 +	 * get_timer() returns milliseconds, so scale the argument.
 +	 */
 +	if (argc >= 3) {
-+		timeout_ms = simple_strtoul(argv[2], &endp, 0) * 1000;
++		ulong timeout_s = simple_strtoul(argv[2], &endp, 0);
++
 +		if (*endp != '\0') {
 +			pr_err("Error: Wrong timeout format\n");
 +			return CMD_RET_USAGE;
 +		}
++		fastboot_timeout_ms = timeout_s * 1000;
 +	}
 +
  	ret = usb_gadget_initialize(controller_index);
  	if (ret) {
  		pr_err("USB init failed: %d\n", ret);
-@@ -71,11 +93,27 @@
+@@ -71,11 +104,17 @@
  		goto exit;
  	}
  
@@ -739,25 +741,15 @@ abort), so the board returns to the prompt either way.
  			break;
  		if (ctrlc())
  			break;
-+#if CONFIG_IS_ENABLED(FASTBOOT_CMD_OEM_EXEC)
-+		/*
-+		 * "oem exec:console" / ":boot" set this to 1 ms so the loop
-+		 * returns at once; ":fastboot" sets it back to 0 (wait
-+		 * forever). It overrides the timeout given on the command line.
-+		 */
-+		if (fastboot_oem_timeout_ms) {
-+			timeout_ms = fastboot_oem_timeout_ms;
-+			fastboot_oem_timeout_ms = 0;
-+		}
-+#endif
-+		if (timeout_ms && get_timer(start) > timeout_ms) {
++		if (fastboot_timeout_ms != FASTBOOT_TIMEOUT_FOREVER &&
++		    get_timer(start) > fastboot_timeout_ms) {
 +			puts("\rfastboot: no host, continuing boot\n");
 +			break;
 +		}
  		WATCHDOG_RESET();
  		usb_gadget_handle_interrupts(controller_index);
  	}
-@@ -150,11 +188,13 @@
+@@ -150,11 +189,13 @@
  
  #ifdef CONFIG_SYS_LONGHELP
  static char fastboot_help_text[] =
