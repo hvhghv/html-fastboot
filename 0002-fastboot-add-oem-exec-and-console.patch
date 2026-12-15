@@ -706,10 +706,17 @@ abort), so the board returns to the prompt either way.
  	int ret;
  
  	if (argc < 2)
-@@ -53,6 +68,24 @@
+@@ -53,6 +68,31 @@
  		return CMD_RET_FAILURE;
  	}
  
++	/*
++	 * Reset the wait time first: it is a global that the previous
++	 * "fastboot usb" call (or an oem exec control command) may have
++	 * left set, and without a third argument we must wait forever.
++	 */
++	fastboot_timeout_ms = FASTBOOT_TIMEOUT_FOREVER;
++
 +	/*
 +	 * Optional third argument: how long to wait for the host, in
 +	 * seconds. Without it fastboot waits forever (the historical
@@ -731,7 +738,7 @@ abort), so the board returns to the prompt either way.
  	ret = usb_gadget_initialize(controller_index);
  	if (ret) {
  		pr_err("USB init failed: %d\n", ret);
-@@ -71,11 +104,17 @@
+@@ -71,11 +111,17 @@
  		goto exit;
  	}
  
@@ -749,7 +756,7 @@ abort), so the board returns to the prompt either way.
  		WATCHDOG_RESET();
  		usb_gadget_handle_interrupts(controller_index);
  	}
-@@ -150,11 +189,13 @@
+@@ -150,11 +196,13 @@
  
  #ifdef CONFIG_SYS_LONGHELP
  static char fastboot_help_text[] =
