@@ -385,31 +385,20 @@ class FastbootDevice {
     const tag = text.slice(0, 4);
 
     /* Android style: bytes 4..11 are an 8 digit hex length. Only treat the
-     * reply as Android when the packet length matches the declared payload
-     * exactly - otherwise a U-Boot "oem console:read" reply (OKAY followed
-     * by a hex dump) can look like a length field and send us chasing a
-     * huge byte count. */
+     * reply as Android when the declared length matches the bytes actually
+     * left in this packet - otherwise a U-Boot "oem exec:read" reply
+     * ("OKAY" followed by a hex dump such as 000a626f...) looks like a
+     * length field and sends us chasing a huge byte count. */
     const lengthField = text.slice(4, 12);
     let hasLengthField = false;
     if (first.length >= 12 && /^[0-9a-fA-F]{8}$/.test(lengthField)) {
       const declared = parseInt(lengthField, 16);
-      /* The header is 12 bytes; a well formed Android reply carries exactly
-       * `declared` bytes after it (possibly split over several packets, but
-       * never fewer than what we already have). */
-      hasLengthField = declared <= 0x1000000;
+      hasLengthField = declared === first.length - 12;
     }
 
     if (hasLengthField) {
       const len = parseInt(lengthField, 16);
-      let payload = first.slice(12);
-      if (payload.length < len) {
-        const rest = await this.read(len - payload.length);
-        const merged = new Uint8Array(payload.length + rest.length);
-        merged.set(payload, 0);
-        merged.set(rest, payload.length);
-        payload = merged;
-      }
-      return { tag, len, payload: payload.slice(0, len) };
+      return { tag, len, payload: first.slice(12, 12 + len) };
     }
 
     /* U-Boot style: the packet is the whole message, tag + reason. */
@@ -458,33 +447,48 @@ class FastbootDevice {
     return this.command(`getvar:${name}`);
   }
 
-  /* Download a buffer to the device's fastboot download area. */
+  /* Download a buffer to the device's fastboot download area.
+   *
+   * "download:<size>" is answered with DATA (not OKAY), so it cannot go
+   * through command() - that helper only understands OKAY/FAIL/INFO.
+   * Send it here and check the tag explicitly. */
   async download(data, onProgress) {
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const reply = await this.command(`download:${bytes.length.toString(16)}`);
-    if (reply && reply.length && !/^0*$/.test(reply)) {
-      /* Some builds return the accepted size in the OKAY payload. */
-    }
 
-    let offset = 0;
-    while (offset < bytes.length) {
-      const want = Math.min(CHUNK, bytes.length - offset);
-      const slice = bytes.subarray(offset, offset + want);
-      const result = await this.transferOut(this.epOut, slice);
-      if (result.status !== 'ok') {
-        throw new FastbootError(`download transfer failed: ${result.status}`);
+    /* Serialise through the same queue as command() so two transfers never
+     * overlap. */
+    const run = async () => {
+      await this.send(`download:${bytes.length.toString(16)}`);
+      const { tag, payload } = await this.readStatus();
+      if (tag !== 'DATA') {
+        throw new FastbootError(
+          `download rejected: ${new TextDecoder().decode(payload) || tag}`,
+        );
       }
-      offset += want;
-      if (onProgress) onProgress(offset, bytes.length);
-    }
 
-    const { tag, payload } = await this.readStatus();
-    if (tag !== 'OKAY') {
-      throw new FastbootError(
-        `download rejected: ${new TextDecoder().decode(payload)}`,
-      );
-    }
-    return bytes.length;
+      let offset = 0;
+      while (offset < bytes.length) {
+        const want = Math.min(CHUNK, bytes.length - offset);
+        const slice = bytes.subarray(offset, offset + want);
+        const result = await this.transferOut(this.epOut, slice);
+        if (result.status !== 'ok') {
+          throw new FastbootError(`download transfer failed: ${result.status}`);
+        }
+        offset += want;
+        if (onProgress) onProgress(offset, bytes.length);
+      }
+
+      const done = await this.readStatus();
+      if (done.tag !== 'OKAY') {
+        throw new FastbootError(
+          `download rejected: ${new TextDecoder().decode(done.payload)}`,
+        );
+      }
+      return bytes.length;
+    };
+
+    this.queue = (this.queue || Promise.resolve()).then(run, run);
+    return this.queue;
   }
 
   /* Flash a buffer to a named partition. */
@@ -501,47 +505,58 @@ class FastbootDevice {
     return this.command('reboot');
   }
 
-  /* Run a U-Boot command through the board's "oem exec" extension. */
+  /* Run a U-Boot command through the board's "oem exec" extension and
+   * return the raw reply.
+   *
+   * The board answers OKAY<bytes> (the captured length) for a normal
+   * command, or a bare OKAY for the control commands (console / boot /
+   * fastboot). This is the low-level call: it does not read the captured
+   * text back, so use oemConsole() when the output matters. */
   async oemExec(cmd) {
     return this.command(`oem exec:${cmd}`);
   }
 
-  /* Run a U-Boot command and capture its console output.
+  /* Run a U-Boot command through the board's "oem exec" extension.
    *
    * The board runs the command with console recording armed, copies the text
    * into the fastboot download buffer and replies with the byte count. The
-   * text is then pulled back with "oem console:read:<offset>:<len>", which
+   * text is then pulled back with "oem exec:read:<offset>:<len>", which
    * returns a hex string of up to 64 bytes per call.
    *
-   * Note: the read-back goes through the "oem console" command, not a
-   * separate "oem read" command - U-Boot's command table only registers
-   * "oem exec" and "oem console", and the read: prefix is handled inside
-   * oem_exec(). Sending "oem read:..." gets "unrecognized command". */
+   * Note: the read-back goes through the "oem exec" command, not a separate
+   * "oem read" command - U-Boot's command table only registers "oem exec",
+   * and the read: prefix is handled inside oem_exec(). Sending "oem read:..."
+   * gets "unrecognized command". */
   async oemConsole(cmd) {
-    const reply = await this.command(`oem console:${cmd}`);
+    const reply = await this.command(`oem exec:${cmd}`);
     /* The board formats the byte count with "%d" - decimal, not hex. */
     const length = parseInt(reply, 10);
     if (!length || Number.isNaN(length)) return '';
 
     const decoder = new TextDecoder();
     let text = '';
-    /* Each reply is capped by FASTBOOT_RESPONSE_LEN (65): 4 bytes of "OKAY"
-     * plus 2 hex digits per byte, so at most 30 bytes fit per call. Ask for
-     * 30 at a time - requesting 64 makes the board truncate the hex string
-     * and the leftover bytes are lost. */
-    const CHUNK_BYTES = 30;
-    for (let off = 0; off < length; off += CHUNK_BYTES) {
-      const want = Math.min(CHUNK_BYTES, length - off);
+    /* The reply is "OKAY" + 2 hex digits per byte, capped by the board's
+     * FASTBOOT_RESPONSE_LEN (65 by default, so 30 bytes per call; boards
+     * that raise it get more). Start with a generous request and shrink it
+     * to whatever actually comes back, so one driver handles both. */
+    let chunkBytes = 128;
+    for (let off = 0; off < length; ) {
+      const want = Math.min(chunkBytes, length - off);
       const hex = await this.command(
-        `oem console:read:${off.toString(16)}:${want.toString(16)}`,
+        `oem exec:read:${off.toString(16)}:${want.toString(16)}`,
       );
       const trimmed = hex.trim();
       if (!/^[0-9a-fA-F]*$/.test(trimmed)) break;
-      const bytes = new Uint8Array(trimmed.length / 2);
+      const got = trimmed.length / 2;
+      if (got === 0) break;
+      /* Remember the real cap so later calls do not over-ask. */
+      if (got < want) chunkBytes = got;
+      const bytes = new Uint8Array(got);
       for (let i = 0; i < bytes.length; i++) {
         bytes[i] = parseInt(trimmed.substr(i * 2, 2), 16);
       }
       text += decoder.decode(bytes, { stream: true });
+      off += got;
     }
     text += decoder.decode();
     return text;
@@ -650,7 +665,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   <h3>连接设备</h3>
   <p>点击“连接设备”，在浏览器弹窗中选中目标设备。支持任何实现了 fastboot 协议的设备（U-Boot、Android、Rockchip、Allwinner、Qualcomm 等），不限于特定 VID/PID。WebUSB 需要 Chrome / Edge 等基于 Chromium 的浏览器，页面必须通过 <code>https://</code> 或 <code>http://localhost</code> 打开。</p>
   <h3>终端</h3>
-  <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem console</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
+  <p>命令通过 <code>oem exec:&lt;cmd&gt;</code> 在板子上执行，例如 <code>mmc info</code>、<code>md.l 0x83100000 0x4</code>、<code>mmc part</code>。需要回显时设备须支持 <code>oem exec</code>。仅实现了标准 fastboot 命令集的设备（如 Android bootloader）不提供该功能，工具会自动禁用终端并切换到烧录模式。</p>
   <h3>烧录</h3>
   <p>选择镜像并填入目标分区名，点击“开始烧录”。分区名完全由设备决定，工具不预设存储布局：U-Boot 常见 <code>uboot</code> / <code>kernel</code> / <code>rootfs</code>，Android 常见 <code>boot</code> / <code>system</code> / <code>userdata</code>。</p>
 </dialog>
@@ -667,8 +682,8 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
  * app.js - UI logic for the browser-only fastboot tool.
  *
  * Two features:
- *   1. Terminal: run U-Boot commands through the board's "oem exec" /
- *      "oem console" extension. Devices that only implement the plain
+ *   1. Terminal: run U-Boot commands through the board's "oem exec"
+ *      extension. Devices that only implement the plain
  *      fastboot command set (Android bootloaders, many vendor loaders) do
  *      not have that extension, so the terminal is disabled for them and
  *      only flashing is offered.
@@ -724,7 +739,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   /* Capability flags filled in after connecting. */
   const caps = {
     exec: false, // board understands "oem exec"
-    console: false, // board understands "oem console" + read-back
+    console: false, // board can capture output (oem exec + read-back)
   };
 
   /* Images queued for flashing: { id, file, name, size, partition } */
@@ -901,6 +916,23 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     log('ok', `已连接 ${info[0][1]} (${info[1][1]})`);
 
     await probeCapabilities(info);
+
+    /*
+     * Keep the board in fastboot while this page owns it. The firmware's
+     * boot script runs "fastboot usb 0 3", so without a host the board
+     * would fall through to the kernel after 3 seconds. "oem exec:fastboot"
+     * sets fastboot_next=fastboot and clears the timeout, so the loop keeps
+     * waiting for us until we hand control back.
+     */
+    if (caps.exec) {
+      try {
+        await fb.oemExec('fastboot');
+        log('ok', '已让板子保持 fastboot（oem exec:fastboot）');
+      } catch (err) {
+        log('meta', `保持 fastboot 失败：${err.message}`);
+      }
+    }
+
     refreshFlashButton();
     focusTerminal();
   }
@@ -963,16 +995,25 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
       );
     }
 
-    /* "oem console" needs the read-back helper as well. */
+    /* Output capture needs the read-back helper as well. Treat it as
+     * available as soon as the command is accepted: an empty reply just
+     * means the command produced no output, not that capture is missing. */
     if (caps.exec) {
       try {
         const text = await withTimeout(
           fb.oemConsole('echo fastboot-probe'),
           PROBE_TIMEOUT_MS,
         );
-        caps.console = typeof text === 'string' && text.length > 0;
-      } catch (_) {
+        caps.console = typeof text === 'string';
+        log(
+          'ok',
+          caps.console
+            ? `oem exec 回显可用（${text.trim().length} 字符）`
+            : 'oem exec 无回显，命令会静默执行',
+        );
+      } catch (err) {
         caps.console = false;
+        log('meta', `oem exec 回显不可用（${err.message}），命令会静默执行`);
       }
     }
 
@@ -1127,10 +1168,22 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
 
     busy = true;
     try {
+      /* oem exec runs the command and brings the output back. If the
+       * capture fails (or the board answers with a bare OKAY and no byte
+       * count) the command still ran, so just say so. */
+      let done = false;
       if (caps.console) {
-        const out = await fb.oemConsole(cmd);
-        termWrite(out && out.length ? out.replace(/\s+$/, '') : '(无输出)', 'out');
-      } else {
+        try {
+          const out = await fb.oemConsole(cmd);
+          if (out && out.length) {
+            termWrite(out.replace(/\s+$/, ''), 'out');
+            done = true;
+          }
+        } catch (err) {
+          log('meta', `输出捕获失败（${err.message}），命令已执行`);
+        }
+      }
+      if (!done) {
         await fb.oemExec(cmd);
         termWrite('(已执行，设备无回显)', 'meta');
       }
@@ -1431,24 +1484,36 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   /* Load the U-Boot image this page was shipped next to, if the browser
    * lets us fetch it. Useful for the common "flash U-Boot" case. */
   el.builtIn.addEventListener('click', async () => {
-    const name = 'u-boot-sunxi-with-spl.bin';
-    try {
-      const res = await fetch(name, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      images.push({
-        id: ++imageSeq,
-        file: new File([blob], name),
-        name,
-        size: blob.size,
-        partition: 'uboot',
-      });
-      renderImages();
-      log('ok', `已载入 ${name}（${formatBytes(blob.size)}）`);
-    } catch (err) {
-      toast(`无法载入 ${name}：请手动添加镜像`, 'error');
-      log('error', `载入内置镜像失败：${err.message}`);
+    /* U-Boot first, then the env partition image next to it. The env is
+     * optional: a board that has its own flash env does not need it, and a
+     * missing env.bin must not stop the U-Boot flash. */
+    const files = [
+      { name: 'u-boot-sunxi-with-spl.bin', partition: 'uboot' },
+      { name: 'env.bin', partition: 'env' },
+    ];
+    for (const { name, partition } of files) {
+      try {
+        const res = await fetch(name, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        images.push({
+          id: ++imageSeq,
+          file: new File([blob], name),
+          name,
+          size: blob.size,
+          partition,
+        });
+        log('ok', `已载入 ${name}（${formatBytes(blob.size)}）`);
+      } catch (err) {
+        if (partition === 'uboot') {
+          toast(`无法载入 ${name}：请手动添加镜像`, 'error');
+          log('error', `载入内置镜像失败：${err.message}`);
+        } else {
+          log('meta', `未找到 ${name}，跳过（只烧 U-Boot）`);
+        }
+      }
     }
+    renderImages();
   });
 
   /* Best-effort partition suggestion from the file name. The operator can
@@ -1456,6 +1521,7 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
   function guessPartition(name) {
     const n = name.toLowerCase();
     if (/(^|[^a-z])(u-?boot|spl|sunxi-with-spl)/.test(n)) return 'uboot';
+    if (/(^|[^a-z])env(\.bin)?$/.test(n)) return 'env';
     if (/(kernel|zimage|boot\.img|dtb)/.test(n)) return 'kernel';
     if (/(rootfs|root\.img|system|userdata)/.test(n)) return 'rootfs';
     return '';
