@@ -643,7 +643,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     <div class="flash-head">
       <h2>镜像烧录</h2><span class="grow"></span>
       <button id="addImage"><svg><use href="#folder"/></svg>添加镜像</button>
-      <button id="builtIn" class="text accent"><svg><use href="#chip"/></svg>载入当前 U-Boot</button>
     </div>
     <div class="flash-body">
       <div id="table">
@@ -720,7 +719,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
     optEcho: $('optEcho'),
     optFollow: $('optFollow'),
     addImage: $('addImage'),
-    builtIn: $('builtIn'),
     rows: $('rows'),
     count: $('count'),
     amount: $('amount'),
@@ -1477,41 +1475,6 @@ window.KNOWN_DEVICES = KNOWN_DEVICES;
         size: file.size,
         partition: guessPartition(file.name),
       });
-    }
-    renderImages();
-  });
-
-  /* Load the U-Boot image this page was shipped next to, if the browser
-   * lets us fetch it. Useful for the common "flash U-Boot" case. */
-  el.builtIn.addEventListener('click', async () => {
-    /* U-Boot first, then the env partition image next to it. The env is
-     * optional: a board that has its own flash env does not need it, and a
-     * missing env.bin must not stop the U-Boot flash. */
-    const files = [
-      { name: 'u-boot-sunxi-with-spl.bin', partition: 'uboot' },
-      { name: 'env.bin', partition: 'env' },
-    ];
-    for (const { name, partition } of files) {
-      try {
-        const res = await fetch(name, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        images.push({
-          id: ++imageSeq,
-          file: new File([blob], name),
-          name,
-          size: blob.size,
-          partition,
-        });
-        log('ok', `已载入 ${name}（${formatBytes(blob.size)}）`);
-      } catch (err) {
-        if (partition === 'uboot') {
-          toast(`无法载入 ${name}：请手动添加镜像`, 'error');
-          log('error', `载入内置镜像失败：${err.message}`);
-        } else {
-          log('meta', `未找到 ${name}，跳过（只烧 U-Boot）`);
-        }
-      }
     }
     renderImages();
   });
